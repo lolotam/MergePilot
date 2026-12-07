@@ -47,6 +47,6 @@ describe('consensus near-member metadata preservation on cluster promotion (#221
     expect(rendered).toContain('<!-- mp:ff=');
     const ffLine = rendered.split('\n').find((l) => l.startsWith('<!-- mp:ff='));
     expect(ffLine).toBeDefined();
-    expect(ffLine!.split('@')).toHaveLength(4);
+    expect(ffLine!.split('@')).toHaveLength(5);
   });
 });

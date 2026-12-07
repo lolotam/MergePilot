@@ -249,11 +249,13 @@ export async function deduplicateFindings(
     const alreadyFoldedByFp = (foldedAnchorsByFp.get(findingFingerprint) ?? []).some(
       (anchor) =>
         Math.abs(anchor.line - finding.line) <= DISCLOSED_LINE_WINDOW &&
+        (!anchor.side || anchor.side === finding.side) &&
         (!anchor.path || anchor.path === finding.path),
     );
     const alreadyFoldedByTitle = (foldedAnchorsByPath.get(finding.path) ?? []).some(
       (anchor) =>
         Math.abs(anchor.line - finding.line) <= DISCLOSED_LINE_WINDOW &&
+        (!anchor.side || anchor.side === finding.side) &&
         Boolean(anchor.normalizedTitle) &&
         areTitlesSimilar(anchor.normalizedTitle!, finding.title),
     );

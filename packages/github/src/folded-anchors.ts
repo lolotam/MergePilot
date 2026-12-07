@@ -6,76 +6,83 @@ export interface FoldedAnchor {
   line: number;
   path?: string | undefined;
   normalizedTitle?: string | undefined;
+  side?: 'LEFT' | 'RIGHT' | undefined;
 }
 
 /** Matches only the renderer's trailing metadata footer (`mp:f=`, optional `mp:ff=`, optional `mergepilot:bot=`). */
 export const TRAILING_FOOTER_REGEX =
-  /(?:^|(?:\r?\n)+)<!--\s*mp:f=([a-f0-9]+)\s*-->(?:(?:\r?\n)+<!--\s*mp:ff=([A-Za-z0-9@.,_=]+)\s*-->)?(?:(?:\r?\n)+<!--\s*mergepilot:bot=\d{1,2}\s*-->)?\s*$/i;
+  /(?:^|\n)<!--\s{0,8}mp:f=([a-f0-9]+)\s{0,8}-->(?:(?:\r?\n){1,4}<!--\s{0,8}mp:ff=([a-f0-9@,]+)\s{0,8}-->)?(?:(?:\r?\n){1,4}<!--\s{0,8}mergepilot:bot=\d{1,2}\s{0,8}-->)?[ \t\r\n]{0,32}$/i;
 
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const MAX_COMPARE_SHAS = 5;
 const MAX_COMPARE_FILES = 300;
 
-function encodeField(value: string): string {
-  // Replace '-' with '.' so '--' can never terminate the HTML comment marker early.
-  return Buffer.from(value, 'utf8').toString('base64url').replace(/-/g, '.');
+function encodeHex(value: string): string {
+  return Buffer.from(value, 'utf8').toString('hex');
 }
 
-function decodeField(encoded: string): string | null {
-  if (!/^[A-Za-z0-9._=]+$/.test(encoded)) return null;
-  try {
-    return Buffer.from(encoded.replace(/\./g, '-'), 'base64url').toString('utf8');
-  } catch {
-    return null;
-  }
+function decodeHex(encoded: string): string | null {
+  if (encoded.length === 0) return '';
+  if (encoded.length % 2 !== 0 || !/^[a-f0-9]+$/i.test(encoded)) return null;
+  return Buffer.from(encoded, 'hex').toString('utf8');
 }
 
-/** Encodes a folded member identity into a safe HTML-comment metadata token. */
+function matchTrailingFooter(body: string | null | undefined): { trimmed: string; match: RegExpExecArray } | null {
+  if (!body) return null;
+  const trimmed = body.trimEnd();
+  if (!trimmed.endsWith('-->')) return null;
+  const match = TRAILING_FOOTER_REGEX.exec(trimmed);
+  return match ? { trimmed, match } : null;
+}
+
+/** Encodes a folded member identity using lowercase hex compatible with `[a-f0-9@,]` footer readers. */
 export function encodeFoldedAnchor(input: {
   fingerprint: string;
   line: number;
   path: string;
   normalizedTitle: string;
+  side?: 'LEFT' | 'RIGHT' | undefined;
 }): string {
-  return `${input.fingerprint.toLowerCase()}@${input.line}@${encodeField(input.path)}@${encodeField(input.normalizedTitle)}`;
+  const sideHex = input.side === 'LEFT' ? '0' : '1';
+  return `${input.fingerprint.toLowerCase()}@${input.line}@${encodeHex(input.path)}@${encodeHex(input.normalizedTitle)}@${sideHex}`;
 }
 
 /** Extracts `<!-- mp:f=... -->` exclusively from the trailing comment metadata footer. */
 export function parseTrailingFingerprint(body: string | null | undefined): string | null {
-  if (!body) return null;
-  const match = TRAILING_FOOTER_REGEX.exec(body);
-  return match?.[1] ? match[1].toLowerCase() : null;
+  return matchTrailingFooter(body)?.match[1]?.toLowerCase() ?? null;
 }
 
 /** Strips the trailing metadata footer from a published comment body for semantic comparison. */
 export function stripTrailingFooter(body: string | null | undefined): string {
   if (!body) return '';
-  return body.replace(TRAILING_FOOTER_REGEX, '').trim();
+  const hit = matchTrailingFooter(body);
+  return hit ? hit.trimmed.slice(0, hit.match.index).trim() : body.trim();
 }
 
-/** Parses folded member tokens (4-part encoded or legacy `fp@line`) from the trailing footer only. */
+/** Parses folded member tokens (5-part hex with side or legacy `fp@line`) from the trailing footer only. */
 export function parseFoldedAnchors(body: string | null | undefined): FoldedAnchor[] {
-  if (!body) return [];
-  const rawList = TRAILING_FOOTER_REGEX.exec(body)?.[2];
+  const rawList = matchTrailingFooter(body)?.match[2];
   if (!rawList) return [];
   const anchors: FoldedAnchor[] = [];
   for (const token of rawList.split(',')) {
     const parts = token.split('@');
     const fp = parts[0]?.toLowerCase();
     const line = Number(parts[1]);
-    if (!fp || !Number.isInteger(line) || line <= 0) continue;
+    if (!fp || !/^[a-f0-9]+$/.test(fp) || !Number.isInteger(line) || line <= 0) continue;
     if (parts.length === 2) {
       anchors.push({ fingerprint: fp, line });
       continue;
     }
-    if (parts.length === 4) {
-      const path = decodeField(parts[2]!);
-      const normalizedTitle = decodeField(parts[3]!);
-      if (!path) continue;
+    if (parts.length === 5) {
+      const path = decodeHex(parts[2]!);
+      const normalizedTitle = decodeHex(parts[3]!);
+      const side = parts[4] === '1' ? 'RIGHT' : parts[4] === '0' ? 'LEFT' : null;
+      if (!side || !path || normalizedTitle === null) continue;
       anchors.push({
         fingerprint: fp,
         line,
         path,
+        side,
         ...(normalizedTitle ? { normalizedTitle } : {}),
       });
     }
@@ -144,8 +151,17 @@ export function remapLineAcrossPatch(patch: string, oldLine: number): number | n
 function findComparedFile(
   files: readonly GitHubPullRequestFile[],
   anchorPath: string,
-): GitHubPullRequestFile | undefined {
-  return files.find((file) => file.filename === anchorPath || file.previous_filename === anchorPath);
+): GitHubPullRequestFile | 'replaced' | undefined {
+  const renamedFromAnchor = files.find(
+    (file) => file.status === 'renamed' && file.previous_filename === anchorPath,
+  );
+  if (renamedFromAnchor) return renamedFromAnchor;
+  const samePath = files.find(
+    (file) => file.status !== 'renamed' && file.status !== 'copied' && file.filename === anchorPath,
+  );
+  if (samePath) return samePath;
+  if (files.some((file) => file.filename === anchorPath)) return 'replaced';
+  return undefined;
 }
 
 /** Resolves a comment's folded anchors onto `headSha` via cached `compareCommits`, or scopes them out when unmappable. */
@@ -186,17 +202,14 @@ export async function resolveFoldedAnchorsForComment(
 
   const resolved: FoldedAnchor[] = [];
   for (const anchor of anchors) {
-    if (!anchor.path) {
-      // Legacy 2-part tokens carry no path: keep only when nothing changed between SHAs.
-      if (compare.files.length === 0) resolved.push(anchor);
-      continue;
-    }
+    // Only RIGHT-side anchors belong to `pubSha`; LEFT (base-side) and legacy unknown-side tokens cannot cross commits.
+    if (anchor.side !== 'RIGHT' || !anchor.path) continue;
     const changed = findComparedFile(compare.files, anchor.path);
     if (!changed) {
       if (compare.files.length < MAX_COMPARE_FILES) resolved.push(anchor);
       continue;
     }
-    if (changed.status === 'removed') continue;
+    if (changed === 'replaced' || changed.status === 'removed' || changed.status === 'added') continue;
     const nextPath = changed.filename;
     if (!changed.patch) {
       if (changed.status === 'renamed' && changed.changes === 0) {

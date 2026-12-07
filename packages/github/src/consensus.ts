@@ -371,7 +371,9 @@ export function promoteSurvivingCluster(
   const rest = surviving.slice(1);
   const newlyDistant = nearMembers.filter((member) => !sameFoldPlace(nextBest.finding, member.finding));
   const stillNear = nearMembers.filter((member) => sameFoldPlace(nextBest.finding, member.finding));
-  const remainingDistant = [...rest, ...newlyDistant];
+  const remainingDistant = [...rest, ...newlyDistant].sort(
+    (a, b) => SEVERITY_RANK[a.finding.severity] - SEVERITY_RANK[b.finding.severity] || a.slot - b.slot,
+  );
   const stillNearPlaces = stillNear
     .flatMap((member) => [member.finding, ...alsoAtPlacesWithFallback(member.finding.body, knownPaths)])
     .map(({ path, line }) => ({ path, line }));
@@ -458,6 +460,7 @@ export function withFoundBy(cluster: ConsensusCluster, total: number, language: 
         line: finding.line,
         path: finding.path,
         normalizedTitle: normalizeTitle(finding.title),
+        side: finding.side,
       }),
     ),
   )].sort();

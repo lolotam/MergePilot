@@ -43,16 +43,18 @@ describe('trailing-footer fingerprint parsing and safe anchor encoding (#221)', 
     expect(parseFingerprintFromComment(withQuotedAndFooter)).toBe('abcdef1234567890');
   });
 
-  it('never emits double hyphens in encoded mp:ff anchor tokens even for titles containing dashes', () => {
+  it('encodes mp:ff tokens strictly in [a-f0-9@] with 5 parts and no double hyphens (#221, #224)', () => {
     const finding = makeFinding({ path: 'src/a--b.ts', title: 'Avoid foo--bar -- race condition' });
     const token = encodeFoldedAnchor({
       fingerprint: computeFindingFingerprint(finding),
       line: finding.line,
       path: finding.path,
       normalizedTitle: normalizeTitle(finding.title),
+      side: finding.side,
     });
+    expect(token).toMatch(/^[a-f0-9@]+$/);
     expect(token).not.toContain('--');
-    expect(token.split('@')).toHaveLength(4);
+    expect(token.split('@')).toHaveLength(5);
   });
 
   it('deduplicates reworded repeats at a folded anchor via per-anchor path + line + title without cross-matching', async () => {
