@@ -135,6 +135,7 @@ export async function executeReview(
         owner,
         repo,
         pull_number: pullNumber,
+        headSha,
         findings: deduplicated,
         publisherLogin,
         judge: dedupeJudgeOf(judge),

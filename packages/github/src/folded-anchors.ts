@@ -1,0 +1,209 @@
+import type { CompareCommitsResult, GitHubClient, GitHubPullRequestFile, GitHubReviewComment } from './client.js';
+
+/** Encoded folded member identity parsed from `<!-- mp:ff=... -->` in the trailing footer. */
+export interface FoldedAnchor {
+  fingerprint: string;
+  line: number;
+  path?: string | undefined;
+  normalizedTitle?: string | undefined;
+}
+
+/** Matches only the renderer's trailing metadata footer (`mp:f=`, optional `mp:ff=`, optional `mergepilot:bot=`). */
+export const TRAILING_FOOTER_REGEX =
+  /(?:^|(?:\r?\n)+)<!--\s*mp:f=([a-f0-9]+)\s*-->(?:(?:\r?\n)+<!--\s*mp:ff=([A-Za-z0-9@.,_=]+)\s*-->)?(?:(?:\r?\n)+<!--\s*mergepilot:bot=\d{1,2}\s*-->)?\s*$/i;
+
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+const MAX_COMPARE_SHAS = 5;
+const MAX_COMPARE_FILES = 300;
+
+function encodeField(value: string): string {
+  // Replace '-' with '.' so '--' can never terminate the HTML comment marker early.
+  return Buffer.from(value, 'utf8').toString('base64url').replace(/-/g, '.');
+}
+
+function decodeField(encoded: string): string | null {
+  if (!/^[A-Za-z0-9._=]+$/.test(encoded)) return null;
+  try {
+    return Buffer.from(encoded.replace(/\./g, '-'), 'base64url').toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+/** Encodes a folded member identity into a safe HTML-comment metadata token. */
+export function encodeFoldedAnchor(input: {
+  fingerprint: string;
+  line: number;
+  path: string;
+  normalizedTitle: string;
+}): string {
+  return `${input.fingerprint.toLowerCase()}@${input.line}@${encodeField(input.path)}@${encodeField(input.normalizedTitle)}`;
+}
+
+/** Extracts `<!-- mp:f=... -->` exclusively from the trailing comment metadata footer. */
+export function parseTrailingFingerprint(body: string | null | undefined): string | null {
+  if (!body) return null;
+  const match = TRAILING_FOOTER_REGEX.exec(body);
+  return match?.[1] ? match[1].toLowerCase() : null;
+}
+
+/** Strips the trailing metadata footer from a published comment body for semantic comparison. */
+export function stripTrailingFooter(body: string | null | undefined): string {
+  if (!body) return '';
+  return body.replace(TRAILING_FOOTER_REGEX, '').trim();
+}
+
+/** Parses folded member tokens (4-part encoded or legacy `fp@line`) from the trailing footer only. */
+export function parseFoldedAnchors(body: string | null | undefined): FoldedAnchor[] {
+  if (!body) return [];
+  const rawList = TRAILING_FOOTER_REGEX.exec(body)?.[2];
+  if (!rawList) return [];
+  const anchors: FoldedAnchor[] = [];
+  for (const token of rawList.split(',')) {
+    const parts = token.split('@');
+    const fp = parts[0]?.toLowerCase();
+    const line = Number(parts[1]);
+    if (!fp || !Number.isInteger(line) || line <= 0) continue;
+    if (parts.length === 2) {
+      anchors.push({ fingerprint: fp, line });
+      continue;
+    }
+    if (parts.length === 4) {
+      const path = decodeField(parts[2]!);
+      const normalizedTitle = decodeField(parts[3]!);
+      if (!path) continue;
+      anchors.push({
+        fingerprint: fp,
+        line,
+        path,
+        ...(normalizedTitle ? { normalizedTitle } : {}),
+      });
+    }
+  }
+  return anchors;
+}
+
+/** Remaps a 1-based line number from a commit before `patch` onto the commit after `patch`, or null if deleted. */
+export function remapLineAcrossPatch(patch: string, oldLine: number): number | null {
+  const lines = patch.split(/\r?\n/);
+  let delta = 0;
+  let idx = 0;
+
+  while (idx < lines.length) {
+    const header = HUNK_HEADER_RE.exec(lines[idx]!);
+    if (!header) {
+      idx++;
+      continue;
+    }
+    idx++;
+
+    const oldStart = Number(header[1]);
+    const oldCount = header[2] !== undefined ? Number(header[2]) : 1;
+    const newStart = Number(header[3]);
+    const newCount = header[4] !== undefined ? Number(header[4]) : 1;
+
+    if (oldCount === 0) {
+      if (oldLine <= oldStart) return oldLine + delta;
+      delta += newCount;
+      while (idx < lines.length && !HUNK_HEADER_RE.test(lines[idx]!)) idx++;
+      continue;
+    }
+
+    if (oldLine < oldStart) return oldLine + delta;
+    if (oldLine >= oldStart + oldCount) {
+      delta = newStart + newCount - (oldStart + oldCount);
+      while (idx < lines.length && !HUNK_HEADER_RE.test(lines[idx]!)) idx++;
+      continue;
+    }
+
+    let oldCur = oldStart;
+    let newCur = newStart;
+    while (idx < lines.length && !HUNK_HEADER_RE.test(lines[idx]!)) {
+      const line = lines[idx]!;
+      idx++;
+      if (line.startsWith('\\')) continue;
+      if (oldCur >= oldStart + oldCount && newCur >= newStart + newCount) continue;
+      if (line.startsWith('+')) {
+        newCur++;
+      } else if (line.startsWith('-')) {
+        if (oldCur === oldLine) return null;
+        oldCur++;
+      } else {
+        if (oldCur === oldLine) return newCur;
+        oldCur++;
+        newCur++;
+      }
+    }
+    return null;
+  }
+
+  return oldLine + delta;
+}
+
+function findComparedFile(
+  files: readonly GitHubPullRequestFile[],
+  anchorPath: string,
+): GitHubPullRequestFile | undefined {
+  return files.find((file) => file.filename === anchorPath || file.previous_filename === anchorPath);
+}
+
+/** Resolves a comment's folded anchors onto `headSha` via cached `compareCommits`, or scopes them out when unmappable. */
+export async function resolveFoldedAnchorsForComment(
+  comment: GitHubReviewComment,
+  anchors: readonly FoldedAnchor[],
+  params: {
+    client: GitHubClient;
+    owner: string;
+    repo: string;
+    headSha?: string | undefined;
+    compareCache: Map<string, CompareCommitsResult | null>;
+  },
+): Promise<FoldedAnchor[]> {
+  if (anchors.length === 0) return [];
+  const pubSha = comment.original_commit_id ?? comment.commit_id ?? undefined;
+  const { headSha, client, owner, repo, compareCache } = params;
+
+  if (!headSha) return [...anchors];
+  if (!pubSha) {
+    // Without commit metadata, treat a GitHub-outdated primary comment (`line === null`) as unmappable.
+    return comment.original_line != null && comment.line === null ? [] : [...anchors];
+  }
+  if (pubSha === headSha) return [...anchors];
+
+  let compare = compareCache.get(pubSha);
+  if (compare === undefined && !compareCache.has(pubSha)) {
+    if (compareCache.size >= MAX_COMPARE_SHAS || !client.compareCommits) {
+      compare = null;
+    } else {
+      compare = await client.compareCommits({ owner, repo, base: pubSha, head: headSha }).catch(() => null);
+    }
+    compareCache.set(pubSha, compare);
+  }
+  if (!compare) return [];
+
+  const resolved: FoldedAnchor[] = [];
+  for (const anchor of anchors) {
+    if (!anchor.path) {
+      // Legacy 2-part tokens carry no path: keep only when nothing changed between SHAs.
+      if (compare.files.length === 0) resolved.push(anchor);
+      continue;
+    }
+    const changed = findComparedFile(compare.files, anchor.path);
+    if (!changed) {
+      if (compare.files.length < MAX_COMPARE_FILES) resolved.push(anchor);
+      continue;
+    }
+    if (changed.status === 'removed') continue;
+    const nextPath = changed.filename;
+    if (!changed.patch) {
+      if (changed.status === 'renamed' && changed.changes === 0) {
+        resolved.push({ ...anchor, path: nextPath });
+      }
+      continue;
+    }
+    const nextLine = remapLineAcrossPatch(changed.patch, anchor.line);
+    if (nextLine === null) continue;
+    resolved.push({ ...anchor, path: nextPath, line: nextLine });
+  }
+  return resolved;
+}

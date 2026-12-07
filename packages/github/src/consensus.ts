@@ -12,6 +12,7 @@ import { escapeInline } from './bot-identity.js';
 import { farFoldScore, foldedPlacesOf, foldSignalsOf, sameFoldPlace, withFoldedPlaces } from './claim-fold.js';
 import { sameClaimScore } from './claim-similarity.js';
 import { computeFindingFingerprint, normalizeTitle } from './dedupe.js';
+import { encodeFoldedAnchor } from './folded-anchors.js';
 import { attachFoldedFingerprints } from './render.js';
 
 /**
@@ -56,6 +57,8 @@ export interface ConsensusCluster {
   representativeSlot?: number | undefined;
   /** Kept members anchored outside the representative's ±3-line window, ordered by severity then slot. */
   distantMembers?: Array<{ slot: number; name: string; finding: Finding }> | undefined;
+  /** Nearby kept members (excluding the representative) retained with titles/fingerprints across promotion. */
+  nearMembers?: Array<{ slot: number; name: string; finding: Finding }> | undefined;
   /** Places from nearby kept members (excluding the representative) to carry over on promotion. */
   nearPlaces?: Array<{ path: string; line: number }> | undefined;
   /** Bot slots in this cluster whose own findings matched an earlier PR comment during dedupe. */
@@ -324,12 +327,14 @@ function toCluster(group: Entry[], knownPaths: readonly string[]): ConsensusClus
   const distantMembers = otherKept
     .filter((entry) => !sameFoldPlace(best.finding, entry.finding))
     .map(({ slot, name, finding }) => ({ slot, name, finding }));
-  const nearPlaces = distantMembers.length > 0
+  const nearMembers = distantMembers.length > 0
     ? otherKept
         .filter((entry) => sameFoldPlace(best.finding, entry.finding))
-        .flatMap((entry) => [entry.finding, ...alsoAtPlacesWithFallback(entry.finding.body, knownPaths)])
-        .map(({ path, line }) => ({ path, line }))
+        .map(({ slot, name, finding }) => ({ slot, name, finding }))
     : [];
+  const nearPlaces = nearMembers
+    .flatMap((entry) => [entry.finding, ...alsoAtPlacesWithFallback(entry.finding.body, knownPaths)])
+    .map(({ path, line }) => ({ path, line }));
   return {
     finding: revived ? { ...best.finding, confidence: Math.min(best.finding.confidence, UNSHOWN_CODE_MAX_CONFIDENCE) } : best.finding,
     kind: best.kind, foundBy,
@@ -337,6 +342,7 @@ function toCluster(group: Entry[], knownPaths: readonly string[]): ConsensusClus
     ...(foldedPlaces.length > 0 ? { foldedPlaces } : {}),
     ...(foldedTitles.length > 0 ? { foldedTitles } : {}),
     ...(distantMembers.length > 0 ? { distantMembers } : {}),
+    ...(nearMembers.length > 0 ? { nearMembers } : {}),
     ...(nearPlaces.length > 0 ? { nearPlaces } : {}),
     ...(group.some((entry) => entry.rejected) ? { rejectedBy: group.filter((entry) => entry.rejected).map((entry) => ({ slot: entry.slot, finding: entry.finding })) } : {}),
     ...(revived ? { revived: true } : {}),
@@ -354,22 +360,31 @@ export function promoteSurvivingCluster(
   const distant = cluster.distantMembers ?? [];
   const surviving = distant.filter((member) => notYetPosted.has(member.finding));
   if (surviving.length === 0) return null;
+  const nearMembers = cluster.nearMembers ?? [];
   const knownPaths = [...new Set([
     cluster.finding.path,
     ...distant.map((member) => member.finding.path),
+    ...nearMembers.map((member) => member.finding.path),
     ...(cluster.nearPlaces ?? []).map((place) => place.path),
   ])];
   const nextBest = surviving[0]!;
   const rest = surviving.slice(1);
+  const newlyDistant = nearMembers.filter((member) => !sameFoldPlace(nextBest.finding, member.finding));
+  const stillNear = nearMembers.filter((member) => sameFoldPlace(nextBest.finding, member.finding));
+  const remainingDistant = [...rest, ...newlyDistant];
+  const stillNearPlaces = stillNear
+    .flatMap((member) => [member.finding, ...alsoAtPlacesWithFallback(member.finding.body, knownPaths)])
+    .map(({ path, line }) => ({ path, line }));
   const foldedPlaces = foldedPlacesOf(
     nextBest.finding,
     alsoAtPlacesWithFallback(nextBest.finding.body, knownPaths),
     [
       ...rest.flatMap((member) => [member.finding, ...alsoAtPlacesWithFallback(member.finding.body, knownPaths)]),
+      ...nearMembers.flatMap((member) => [member.finding, ...alsoAtPlacesWithFallback(member.finding.body, knownPaths)]),
       ...(cluster.nearPlaces ?? []),
     ],
   );
-  const foldedTitles = distinctAlternateTitles(nextBest.finding.title, rest);
+  const foldedTitles = distinctAlternateTitles(nextBest.finding.title, [...rest, ...nearMembers]);
   // Only the representative and distant members were checked by dedupe; unchecked nearby members
   // stay accounted as merged rather than alreadyPosted.
   const droppedSlots = [
@@ -377,14 +392,24 @@ export function promoteSurvivingCluster(
     ...distant.filter((member) => !notYetPosted.has(member.finding)).map((member) => member.slot),
   ];
   const alreadyPostedSlots = [...new Set(droppedSlots)].sort((a, b) => a - b);
-  const { foldedPlaces: _fp, foldedTitles: _ft, distantMembers: _dm, nearPlaces: _np, alreadyPostedSlots: _aps, ...base } = cluster;
+  const {
+    foldedPlaces: _fp,
+    foldedTitles: _ft,
+    distantMembers: _dm,
+    nearMembers: _nm,
+    nearPlaces: _np,
+    alreadyPostedSlots: _aps,
+    ...base
+  } = cluster;
   return {
     ...base,
     finding: nextBest.finding,
     representativeSlot: nextBest.slot,
     ...(foldedPlaces.length > 0 ? { foldedPlaces } : {}),
     ...(foldedTitles.length > 0 ? { foldedTitles } : {}),
-    ...(rest.length > 0 ? { distantMembers: rest } : {}),
+    ...(remainingDistant.length > 0 ? { distantMembers: remainingDistant } : {}),
+    ...(stillNear.length > 0 ? { nearMembers: stillNear } : {}),
+    ...(stillNearPlaces.length > 0 ? { nearPlaces: stillNearPlaces } : {}),
     ...(alreadyPostedSlots.length > 0 ? { alreadyPostedSlots } : {}),
   };
 }
@@ -427,7 +452,14 @@ export function withFoundBy(cluster: ConsensusCluster, total: number, language: 
   }
   const annotated: Finding = { ...cluster.finding, body: parts.join('\n\n') };
   const foldedTokens = [...new Set(
-    (cluster.distantMembers ?? []).map(({ finding }) => `${computeFindingFingerprint(finding)}@${finding.line}`),
+    (cluster.distantMembers ?? []).map(({ finding }) =>
+      encodeFoldedAnchor({
+        fingerprint: computeFindingFingerprint(finding),
+        line: finding.line,
+        path: finding.path,
+        normalizedTitle: normalizeTitle(finding.title),
+      }),
+    ),
   )].sort();
   if (foldedTokens.length > 0) attachFoldedFingerprints(annotated, foldedTokens);
   return annotated;

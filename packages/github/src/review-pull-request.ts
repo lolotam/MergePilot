@@ -262,6 +262,7 @@ export async function reviewPullRequest(
       owner,
       repo,
       pull_number: pullNumber,
+      headSha,
       publisherLogin,
       findings: reviewResult.inline,
       judge: dedupeJudgeOf(judge),
