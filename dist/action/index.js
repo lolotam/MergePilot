@@ -144644,9 +144644,13 @@ function parseLocationEntry(raw, knownPaths) {
     return { path: path12, line: Number(digits) };
   return null;
 }
-function gapEntriesValid(gap, knownPaths) {
+function gapEntriesCount(gap, knownPaths) {
   const parts = gap.split(",").map((part) => part.trim()).filter(Boolean);
-  return parts.every((part) => parseLocationEntry(part, knownPaths) !== null);
+  for (const part of parts) {
+    if (parseLocationEntry(part, knownPaths) === null)
+      return null;
+  }
+  return parts.length;
 }
 function isLocationListLine(line, knownPaths) {
   if (NON_LIST_LINE_RE.test(line))
@@ -144656,6 +144660,7 @@ function isLocationListLine(line, knownPaths) {
     return false;
   const knownMatches = knownMatchesInText(stripped, knownPaths);
   let pos = 0;
+  let totalEntries = knownMatches.length;
   for (const match3 of knownMatches) {
     const hasLeftTick = match3.start > pos && stripped[match3.start - 1] === "`";
     const hasRightTick = stripped[match3.end] === "`";
@@ -144676,11 +144681,16 @@ function isLocationListLine(line, knownPaths) {
     if (right < stripped.length && stripped[right] !== ",")
       return false;
     const gapEnd = left >= pos ? left : start;
-    if (!gapEntriesValid(stripped.slice(pos, gapEnd), knownPaths))
+    const gapCount = gapEntriesCount(stripped.slice(pos, gapEnd), knownPaths);
+    if (gapCount === null)
       return false;
+    totalEntries += gapCount;
     pos = right < stripped.length ? right + 1 : right;
   }
-  return gapEntriesValid(stripped.slice(pos), knownPaths);
+  const tailCount = gapEntriesCount(stripped.slice(pos), knownPaths);
+  if (tailCount === null)
+    return false;
+  return totalEntries + tailCount > 0;
 }
 function alsoAtBlockRange(text, knownPaths = []) {
   const block = ALSO_AT_BLOCK_RE.exec(text);
@@ -198828,7 +198838,7 @@ function remapLineAcrossPatch(patch, oldLine) {
     if (oldLine < oldStart)
       return oldLine + delta;
     if (oldLine >= oldStart + oldCount) {
-      delta = newStart + newCount - (oldStart + oldCount);
+      delta = (newCount === 0 ? newStart + 1 : newStart + newCount) - (oldStart + oldCount);
       while (idx < lines.length && !HUNK_HEADER_RE4.test(lines[idx]))
         idx++;
       continue;
@@ -199015,7 +199025,9 @@ async function deduplicateFindings(client, { owner, repo, pull_number, headSha, 
   const foldedAnchorsByFp = /* @__PURE__ */ new Map();
   const foldedAnchorsByPath = /* @__PURE__ */ new Map();
   const compareCache = /* @__PURE__ */ new Map();
-  for (const comment of existingComments) {
+  const foldedQueue = [];
+  for (let index = 0; index < existingComments.length; index++) {
+    const comment = existingComments[index];
     const range = commentLineRange(comment);
     if (!range)
       continue;
@@ -199028,22 +199040,26 @@ async function deduplicateFindings(client, { owner, repo, pull_number, headSha, 
     commentsByPath.set(path12, list);
     const parsedAnchors = parseFoldedAnchors(comment.body);
     if (parsedAnchors.length > 0) {
-      const resolvedAnchors = await resolveFoldedAnchorsForComment(comment, parsedAnchors, {
-        client,
-        owner,
-        repo,
-        headSha,
-        compareCache
-      });
-      for (const anchor3 of resolvedAnchors) {
-        const byFp = foldedAnchorsByFp.get(anchor3.fingerprint) ?? [];
-        byFp.push(anchor3);
-        foldedAnchorsByFp.set(anchor3.fingerprint, byFp);
-        if (anchor3.path && anchor3.normalizedTitle) {
-          const byPath = foldedAnchorsByPath.get(anchor3.path) ?? [];
-          byPath.push(anchor3);
-          foldedAnchorsByPath.set(anchor3.path, byPath);
-        }
+      foldedQueue.push({ comment, parsedAnchors, index });
+    }
+  }
+  foldedQueue.sort((a, b) => b.comment.id - a.comment.id || b.index - a.index);
+  for (const { comment, parsedAnchors } of foldedQueue) {
+    const resolvedAnchors = await resolveFoldedAnchorsForComment(comment, parsedAnchors, {
+      client,
+      owner,
+      repo,
+      headSha,
+      compareCache
+    });
+    for (const anchor3 of resolvedAnchors) {
+      const byFp = foldedAnchorsByFp.get(anchor3.fingerprint) ?? [];
+      byFp.push(anchor3);
+      foldedAnchorsByFp.set(anchor3.fingerprint, byFp);
+      if (anchor3.path && anchor3.normalizedTitle) {
+        const byPath = foldedAnchorsByPath.get(anchor3.path) ?? [];
+        byPath.push(anchor3);
+        foldedAnchorsByPath.set(anchor3.path, byPath);
       }
     }
   }
@@ -199210,6 +199226,7 @@ ${marker}` : marker;
     owner,
     repo,
     pull_number,
+    headSha: expectedHeadSha,
     publisherLogin,
     findings: inline,
     botSlot

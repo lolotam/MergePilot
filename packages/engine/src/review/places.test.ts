@@ -62,4 +62,9 @@ it('rejects concatenated known paths without comma, unmatched backticks, and pro
   expect(alsoAtPlaces(leadingProse, ['src/entry.ts', 'src/worker.ts'])).toEqual([
     { path: 'src/entry.ts', line: 10 },
   ]);
+
+  const commaOnlyLine = 'Also at: src/entry.ts:10\n  , , \nsrc/worker.ts:30';
+  expect(alsoAtPlaces(commaOnlyLine, ['src/entry.ts', 'src/worker.ts'])).toEqual([
+    { path: 'src/entry.ts', line: 10 },
+  ]);
 });

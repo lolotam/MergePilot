@@ -36,9 +36,12 @@ function parseLocationEntry(raw: string, knownPaths: readonly string[]): { path:
   return null;
 }
 
-function gapEntriesValid(gap: string, knownPaths: readonly string[]): boolean {
+function gapEntriesCount(gap: string, knownPaths: readonly string[]): number | null {
   const parts = gap.split(',').map((part) => part.trim()).filter(Boolean);
-  return parts.every((part) => parseLocationEntry(part, knownPaths) !== null);
+  for (const part of parts) {
+    if (parseLocationEntry(part, knownPaths) === null) return null;
+  }
+  return parts.length;
 }
 
 function isLocationListLine(line: string, knownPaths: readonly string[]): boolean {
@@ -47,6 +50,7 @@ function isLocationListLine(line: string, knownPaths: readonly string[]): boolea
   if (!stripped) return false;
   const knownMatches = knownMatchesInText(stripped, knownPaths);
   let pos = 0;
+  let totalEntries = knownMatches.length;
   for (const match of knownMatches) {
     const hasLeftTick = match.start > pos && stripped[match.start - 1] === '`';
     const hasRightTick = stripped[match.end] === '`';
@@ -64,10 +68,14 @@ function isLocationListLine(line: string, knownPaths: readonly string[]): boolea
     if (right < stripped.length && stripped[right] !== ',') return false;
 
     const gapEnd = left >= pos ? left : start;
-    if (!gapEntriesValid(stripped.slice(pos, gapEnd), knownPaths)) return false;
+    const gapCount = gapEntriesCount(stripped.slice(pos, gapEnd), knownPaths);
+    if (gapCount === null) return false;
+    totalEntries += gapCount;
     pos = right < stripped.length ? right + 1 : right;
   }
-  return gapEntriesValid(stripped.slice(pos), knownPaths);
+  const tailCount = gapEntriesCount(stripped.slice(pos), knownPaths);
+  if (tailCount === null) return false;
+  return totalEntries + tailCount > 0;
 }
 
 /**

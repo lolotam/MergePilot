@@ -132,7 +132,7 @@ describe('trailing-footer fingerprint parsing and safe anchor encoding (#221)', 
 });
 
 describe('cross-commit folded anchor scoping and line remapping (#220)', () => {
-  it('remaps single and multi-hunk unified diff shifts accurately', () => {
+  it('remaps single, multi-hunk, and pure-deletion unified diff shifts accurately', () => {
     const insertedAbove = [
       '@@ -3,0 +4,20 @@',
       ...Array.from({ length: 20 }, (_, i) => `+const pad${i} = ${i};`),
@@ -143,6 +143,28 @@ describe('cross-commit folded anchor scoping and line remapping (#220)', () => {
     const deletedTarget = ['@@ -10,3 +10,1 @@', ' keep', '-removed', ' keep2'].join('\n');
     expect(remapLineAcrossPatch(deletedTarget, 11)).toBeNull();
     expect(remapLineAcrossPatch(deletedTarget, 12)).toBe(11);
+
+    const pureDeletion = ['@@ -10,3 +9,0 @@', '-del1', '-del2', '-del3'].join('\n');
+    expect(remapLineAcrossPatch(pureDeletion, 9)).toBe(9);
+    expect(remapLineAcrossPatch(pureDeletion, 10)).toBeNull();
+    expect(remapLineAcrossPatch(pureDeletion, 12)).toBeNull();
+    expect(remapLineAcrossPatch(pureDeletion, 13)).toBe(10);
+
+    const topDeletion = ['@@ -1,3 +0,0 @@', '-a', '-b', '-c'].join('\n');
+    expect(remapLineAcrossPatch(topDeletion, 4)).toBe(1);
+
+    const twoPureDeletions = [
+      '@@ -2,2 +1,0 @@',
+      '-d1',
+      '-d2',
+      '@@ -6,3 +3,0 @@',
+      '-d3',
+      '-d4',
+      '-d5',
+    ].join('\n');
+    expect(remapLineAcrossPatch(twoPureDeletions, 5)).toBe(3);
+    expect(remapLineAcrossPatch(twoPureDeletions, 6)).toBeNull();
+    expect(remapLineAcrossPatch(twoPureDeletions, 9)).toBe(4);
   });
 
   it('remaps folded anchor lines across commits so shifted repeats drop while new issues at old lines stay', async () => {
@@ -281,5 +303,70 @@ describe('cross-commit folded anchor scoping and line remapping (#220)', () => {
 
     expect(res.kept).toEqual([candidateAtShiftedLine]);
     expect(res.dropped).toEqual([]);
+  });
+
+  it('prioritizes the newest publication commits when more than MAX_COMPARE_SHAS carry folded anchors (#224)', async () => {
+    const comments: GitHubReviewComment[] = Array.from({ length: 6 }, (_, i) => {
+      const idx = i + 1;
+      const target = makeFinding({
+        id: `old-${idx}`,
+        path: `src/target-${idx}.ts`,
+        line: idx * 10,
+        title: `Finding ${idx}`,
+      });
+      const token = encodeFoldedAnchor({
+        fingerprint: computeFindingFingerprint(target),
+        line: target.line,
+        path: target.path,
+        normalizedTitle: normalizeTitle(target.title),
+      });
+      return {
+        id: idx,
+        path: `src/entry-${idx}.ts`,
+        line: 5,
+        commit_id: `sha-old-${idx}`,
+        user: { login: PUBLISHER },
+        body: `### Primary ${idx}\n\n<!-- mp:f=${String(idx).repeat(16)} -->\n\n<!-- mp:ff=${token} -->`,
+      };
+    });
+
+    const compareCommits = vi.fn(async () => ({
+      status: 'ahead' as const,
+      files: Array.from({ length: 6 }, (_, i) => ({
+        filename: `src/target-${i + 1}.ts`,
+        status: 'modified',
+        additions: 20,
+        deletions: 0,
+        changes: 20,
+        patch: `@@ -5,0 +6,20 @@\n${Array.from({ length: 20 }, () => '+// shift').join('\n')}`,
+      })),
+    }));
+
+    const client = {
+      listReviewCommentsPage: async () => comments,
+      compareCommits,
+    } as unknown as GitHubClient;
+
+    const shiftedNewest = makeFinding({ id: 'new-6', path: 'src/target-6.ts', line: 80, title: 'Finding 6' });
+    const shiftedOldest = makeFinding({ id: 'new-1', path: 'src/target-1.ts', line: 30, title: 'Finding 1' });
+    const res = await deduplicateFindings(client, {
+      owner: 'o',
+      repo: 'r',
+      pull_number: 12,
+      headSha: 'sha-head',
+      publisherLogin: PUBLISHER,
+      findings: [shiftedNewest, shiftedOldest],
+    });
+
+    expect(compareCommits).toHaveBeenCalledTimes(5);
+    expect(compareCommits.mock.calls.map(([{ base }]) => base)).toEqual([
+      'sha-old-6',
+      'sha-old-5',
+      'sha-old-4',
+      'sha-old-3',
+      'sha-old-2',
+    ]);
+    expect(res.dropped).toEqual([shiftedNewest]);
+    expect(res.kept).toEqual([shiftedOldest]);
   });
 });

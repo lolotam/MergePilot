@@ -111,7 +111,8 @@ export function remapLineAcrossPatch(patch: string, oldLine: number): number | n
 
     if (oldLine < oldStart) return oldLine + delta;
     if (oldLine >= oldStart + oldCount) {
-      delta = newStart + newCount - (oldStart + oldCount);
+      // Pure-deletion hunks (`newCount === 0`) anchor `newStart` at the line before the deletion.
+      delta = (newCount === 0 ? newStart + 1 : newStart + newCount) - (oldStart + oldCount);
       while (idx < lines.length && !HUNK_HEADER_RE.test(lines[idx]!)) idx++;
       continue;
     }

@@ -196,8 +196,10 @@ export async function deduplicateFindings(
   const foldedAnchorsByFp = new Map<string, FoldedAnchor[]>();
   const foldedAnchorsByPath = new Map<string, FoldedAnchor[]>();
   const compareCache = new Map<string, CompareCommitsResult | null>();
+  const foldedQueue: Array<{ comment: GitHubReviewComment; parsedAnchors: FoldedAnchor[]; index: number }> = [];
 
-  for (const comment of existingComments) {
+  for (let index = 0; index < existingComments.length; index++) {
+    const comment = existingComments[index]!;
     const range = commentLineRange(comment);
     if (!range) continue;
     const path = comment.path;
@@ -211,22 +213,28 @@ export async function deduplicateFindings(
 
     const parsedAnchors = parseFoldedAnchors(comment.body);
     if (parsedAnchors.length > 0) {
-      const resolvedAnchors = await resolveFoldedAnchorsForComment(comment, parsedAnchors, {
-        client,
-        owner,
-        repo,
-        headSha,
-        compareCache,
-      });
-      for (const anchor of resolvedAnchors) {
-        const byFp = foldedAnchorsByFp.get(anchor.fingerprint) ?? [];
-        byFp.push(anchor);
-        foldedAnchorsByFp.set(anchor.fingerprint, byFp);
-        if (anchor.path && anchor.normalizedTitle) {
-          const byPath = foldedAnchorsByPath.get(anchor.path) ?? [];
-          byPath.push(anchor);
-          foldedAnchorsByPath.set(anchor.path, byPath);
-        }
+      foldedQueue.push({ comment, parsedAnchors, index });
+    }
+  }
+
+  // Prioritize newest comments so MAX_COMPARE_SHAS covers the latest review commits first.
+  foldedQueue.sort((a, b) => b.comment.id - a.comment.id || b.index - a.index);
+  for (const { comment, parsedAnchors } of foldedQueue) {
+    const resolvedAnchors = await resolveFoldedAnchorsForComment(comment, parsedAnchors, {
+      client,
+      owner,
+      repo,
+      headSha,
+      compareCache,
+    });
+    for (const anchor of resolvedAnchors) {
+      const byFp = foldedAnchorsByFp.get(anchor.fingerprint) ?? [];
+      byFp.push(anchor);
+      foldedAnchorsByFp.set(anchor.fingerprint, byFp);
+      if (anchor.path && anchor.normalizedTitle) {
+        const byPath = foldedAnchorsByPath.get(anchor.path) ?? [];
+        byPath.push(anchor);
+        foldedAnchorsByPath.set(anchor.path, byPath);
       }
     }
   }
