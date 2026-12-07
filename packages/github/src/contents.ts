@@ -33,7 +33,7 @@ export function directoryFilesOf(data: unknown): string[] | null {
 }
 
 const MAX_FILE_BYTES = 100 * 1024;
-const TRUNCATION_NOTE = '\n\n[Truncated: file exceeds 100 KB]';
+export const TRUNCATION_NOTE = '\n\n[Truncated: file exceeds 100 KB]';
 
 /**
  * Truncates file content if it exceeds 100 KB and appends a truncation notice.

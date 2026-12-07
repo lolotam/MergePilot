@@ -147,7 +147,7 @@ describe('runReview — repository context (ADR-0029)', () => {
     expect((await runReview(boundedInput(without.model, []))).status).toBe('completed');
     expect(without.requests).toHaveLength(2);
 
-    // The context is big enough to push the batch that holds it over the limit on its own.
+    // The context pushes batch 2 over maxInputTokens: batch 1 still runs and batch 2 is skipped & disclosed.
     const needed = baselineTokens[0]! + 2_000;
     const content = 'const value = 1;\n'.repeat(Math.ceil((needed * 4) / 15));
     const withContext = recordingModel();
@@ -155,9 +155,12 @@ describe('runReview — repository context (ADR-0029)', () => {
       context('src/dep0.ts', 'src/b.ts', content),
       context('src/dep1.ts', 'src/b.ts', content),
     ]));
-    expect(result.status).toBe('skipped-budget');
-    expect(result.status === 'skipped-budget' && result.reason).toContain(`exceed maxInputTokens limit (${maxInputTokens})`);
-    expect(withContext.requests).toHaveLength(0);
+    expect(result).toMatchObject({ status: 'completed', complete: false });
+    expect(withContext.requests).toHaveLength(1);
+    expect(estimateTokens(withContext.requests[0]!.system + withContext.requests[0]!.user)).toBeLessThanOrEqual(maxInputTokens);
+    if (result.status === 'completed') {
+      expect(result.result.incompleteReasons).toContainEqual(expect.stringMatching(/^batch 2 \(src\/b\.ts\): skipped:.*maxInputTokens limit/));
+    }
   });
 
   it('allows planned batch prompts at the exact maxInputTokens boundary', async () => {

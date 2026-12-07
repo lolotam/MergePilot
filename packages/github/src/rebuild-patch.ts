@@ -33,8 +33,8 @@ const MAX_CONCURRENT_READS = 4;
 /** The statuses whose patch can be rebuilt from the file contents. */
 const REBUILDABLE_STATUSES = new Set(['added', 'modified', 'renamed', 'copied']);
 
-/** A drizzle migration snapshot: `packages/db/migrations/meta/0175_snapshot.json`. */
-const SNAPSHOT_PATH_RE = /(^|\/)migrations\/meta\/(\d+)_snapshot\.json$/;
+/** A drizzle migration snapshot: `packages/db/migrations/meta/0175_snapshot.json` or `drizzle/meta/0175_snapshot.json`. */
+const SNAPSHOT_PATH_RE = /(^|\/)(?:migrations|drizzle)\/meta\/(\d+)_snapshot\.json$/;
 
 /** A snapshot file name: `0175_snapshot.json`. */
 const SNAPSHOT_NAME_RE = /^(\d+)_snapshot\.json$/;
@@ -403,6 +403,14 @@ async function readSnapshotContents(
   opts: RebuildPatchesOptions,
   previous: PreviousSnapshot,
 ): Promise<SnapshotContents> {
+  // Enforce sensitive-path and review.exclude rules on discovered predecessor snapshots (#218).
+  if (isSensitivePath(previous.path)) return { kind: 'unreadable' };
+  const prevClassification = classifyFile(
+    { path: previous.path, status: 'added', patch: '+', changes: 1 },
+    { exclude: [...(opts.exclude ?? [])], isSensitivePath },
+  );
+  if (prevClassification === 'skip-excluded') return { kind: 'unreadable' };
+
   try {
     const before = await readAtRef(client, opts.owner, opts.repo, previous.sha, previous.path, MAX_REBUILD_FILE_BYTES);
     if (before === null) return { kind: 'unreadable' };

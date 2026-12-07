@@ -121,4 +121,78 @@ describe('withNestedRulesFiles (ADR-0028)', () => {
     await withNestedRulesFiles(client, input);
     expect(reads).toHaveLength(2); // svc/AGENTS.md and svc/CLAUDE.md, once each
   });
+
+  it('loads missing configuredPaths (such as root CLAUDE.md and AGENTS.md) at baseSha when rulesFiles starts empty', async () => {
+    const { client, reads } = repoClient({
+      'AGENTS.md': 'root agents',
+      'apps/AGENTS.md': 'apps agents',
+    });
+    const out = await withNestedRulesFiles(client, {
+      ...params,
+      rulesFiles: [],
+      configuredPaths: ['CLAUDE.md', 'AGENTS.md'],
+      includeRoot: true,
+      changedPaths: ['apps/api/route.ts'],
+    });
+    expect(out.rulesFiles).toEqual([
+      { path: 'AGENTS.md', content: 'root agents' },
+      { path: 'apps/AGENTS.md', content: 'apps agents' },
+    ]);
+    expect(out.leftOut).toEqual([]);
+    expect(reads.every((r) => r.ref === BASE)).toBe(true);
+  });
+
+  it('prioritizes root AGENTS.md ahead of nested directories when includeRoot is true and discloses cap overflow', async () => {
+    const { client } = repoClient({
+      'AGENTS.md': 'a'.repeat(35),
+      'apps/AGENTS.md': 'b'.repeat(70),
+    });
+    const out = await withNestedRulesFiles(client, {
+      ...params,
+      rulesFiles: [{ path: 'docs/custom.md', content: 'c'.repeat(35) }],
+      configuredPaths: ['docs/custom.md'],
+      includeRoot: true,
+      changedPaths: ['apps/route.ts'],
+      maxRulesTokens: 20, // 10 configured + 10 root AGENTS.md; apps/AGENTS.md (20) does not fit
+    });
+    expect(out.rulesFiles.map((f) => f.path)).toEqual(['docs/custom.md', 'AGENTS.md']);
+    expect(out.leftOut).toEqual(['apps/AGENTS.md']);
+
+    const tight = await withNestedRulesFiles(client, {
+      ...params,
+      rulesFiles: [{ path: 'docs/custom.md', content: 'c'.repeat(35) }],
+      configuredPaths: ['docs/custom.md'],
+      includeRoot: true,
+      changedPaths: ['apps/route.ts'],
+      maxRulesTokens: 15,
+    });
+    expect(tight.rulesFiles.map((f) => f.path)).toEqual(['docs/custom.md']);
+    expect(tight.leftOut).toEqual(['AGENTS.md', 'apps/AGENTS.md']);
+  });
+
+  it('discloses 100 KB rules-file truncation in leftOut', async () => {
+    const { client } = repoClient({ 'AGENTS.md': 'x'.repeat(110 * 1024) });
+    const out = await withNestedRulesFiles(client, {
+      ...params,
+      rulesFiles: [],
+      configuredPaths: ['AGENTS.md'],
+      changedPaths: ['src/a.ts'],
+      maxRulesTokens: 100_000,
+    });
+    expect(out.leftOut).toContain('AGENTS.md (truncated at 100 KB)');
+    expect(out.rulesFiles[0]?.content).toContain('[Truncated: file exceeds 100 KB]');
+  });
+
+  it('normalizes leading ./ in configuredPaths so root AGENTS.md is read only once', async () => {
+    const { client, reads } = repoClient({ 'AGENTS.md': 'root agents' });
+    const out = await withNestedRulesFiles(client, {
+      ...params,
+      rulesFiles: [],
+      configuredPaths: ['./AGENTS.md'],
+      includeRoot: true,
+      changedPaths: ['src/a.ts'],
+    });
+    expect(out.rulesFiles).toEqual([{ path: 'AGENTS.md', content: 'root agents' }]);
+    expect(reads.filter((r) => r.path === 'AGENTS.md')).toHaveLength(1);
+  });
 });

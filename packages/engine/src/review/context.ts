@@ -302,6 +302,11 @@ export class ContextPlan {
     }
   }
 
+  /** Clears patch-suppression markers recorded during discarded whole-PR or dry-run batch passes. */
+  resetShownPatches(): void {
+    this.shownAsPatch.clear();
+  }
+
   /** Selects batch context without recording it; rendered prompts may still remove files. */
   readonly selectForBatch = (batch: ReadonlyArray<{ path: string }>, maxTokens = Infinity): ContextFile[] => {
     const cap = Math.min(this.opts.contextTokens, this.opts.batchContextTokens ?? this.opts.batchTokens);

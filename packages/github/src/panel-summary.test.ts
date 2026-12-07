@@ -119,10 +119,30 @@ describe('renderPanelSummary (consensus, ADR-0017)', () => {
       { ...bots[1]!, modelLabel: 'zai-coding:glm-5.3', fallback: { from: 'opencode-zen:cat-jam-free', code: 'auth', detail: 'HTTP 401: not enabled' } },
     ];
     const body = renderPanelSummary({ language: 'en', baseUrl: BASE, bots: withFallback, merge: await merged(), minAgreement: 2, inlineCount: 1 });
+    expect(body).toContain('| **Owl** | `zai-coding:glm-5.3` | ✅ completed (ran on fallback) |');
     expect(body).toContain(
       '> ⚠️ Fallback model `zai-coding:glm-5.3` was used because `opencode-zen:cat-jam-free` failed (auth: HTTP 401: not enabled) — **Owl**',
     );
     expect(body.match(/Fallback model/g)).toHaveLength(1);
+  });
+
+  it('discloses verification skipped, fallback+unverified, and safe failure codes in status cells (EN/AR)', async () => {
+    const rows: PanelBotRow[] = [
+      { ...bots[0]!, verificationSkipped: true },
+      { ...bots[1]!, fallback: { from: 'openai:primary', code: 'rate-limit' }, verificationSkipped: true },
+      { ...bots[2]!, failureCode: 'RATE_LIMIT' },
+      { slot: 4, name: 'Unsafe', logo: 'pilot', modelLabel: 'x:y', status: 'failed', failureCode: 'bad | secret' },
+    ];
+    const en = renderPanelSummary({ language: 'en', bots: rows, merge: await merged(), minAgreement: 1, inlineCount: 0 });
+    expect(en).toContain('| ✅ completed (verification skipped) |');
+    expect(en).toContain('| ✅ completed (fallback, unverified) |');
+    expect(en).toContain('| ❌ failed (RATE_LIMIT) |');
+    expect(en).toContain('| ❌ failed |');
+
+    const ar = renderPanelSummary({ language: 'ar', bots: rows, merge: await merged(), minAgreement: 1, inlineCount: 0 });
+    expect(ar).toContain('| ✅ اكتملت (تخطي التحقق) |');
+    expect(ar).toContain('| ✅ اكتملت (احتياطي، بدون تحقق) |');
+    expect(ar).toContain('| ❌ فشلت (RATE_LIMIT) |');
   });
 });
 

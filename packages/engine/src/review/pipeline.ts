@@ -20,12 +20,13 @@ import { redactSecrets } from '../security/redact.js';
 import { anchorFindings } from '../validate/anchor.js';
 import { selectFindings } from '../validate/select.js';
 import { buildBatchPrompt } from './batch-run.js';
+import { fitBatchesToInputBudget } from './batch-budget.js';
 import { classifyChangedFiles } from './changed-files.js';
 import { checkBudget, costOverBudgetReason, estimateTokens } from './budget.js';
 import { reviewLimits } from './input-limits.js';
 import { ReviewDeadline, withCallTimeout } from './call.js';
 import { ContextPlan, type ContextDisclosure, type RepositoryContextFile } from './context.js';
-import { planReviewExploration, exploreReview } from './explore-plan.js';
+import { explorationBatchCap, planReviewExploration, exploreReview } from './explore-plan.js';
 import type { ExploreInput, ExplorationDisclosure } from './explore-step.js';
 import { runFalsePositiveFilter, type FalsePositiveOutcome } from '../judge/false-positive.js';
 import { hasJudgeUse, type JudgeUses } from '../judge/uses.js';
@@ -271,22 +272,24 @@ export async function runReview(input: RunReviewInput): Promise<ReviewRunResult>
   }
 
   // Token and cost budgets count only the context retained in the prompt.
-  // A review that will be batched sends no whole-PR prompt: only its batches are checked, each
-  // against maxInputTokens below, and their total below too. Counting the whole PR here would
-  // skip a review whose batches fit, so the check is only for the unbatched review.
-  const batched = withoutContextTokens > (input.explore ? basePromptLimit : limits.maxPromptTokens) && redactedReviewableFiles.length > 0;
+  // A review that will be batched sends no whole-PR prompt: each batch is checked and fitted
+  // against maxInputTokens below, so oversized multi-batch PRs review what fits instead of skipping all files.
+  const firstOversized = redactedReviewableFiles[0] !== undefined && estimateTokens(redactedReviewableFiles[0].patch) > limits.batchTokens;
+  const canSplitForBudget = withoutContextTokens > budgetCfg.maxInputTokens && (redactedReviewableFiles.length > 1 || firstOversized);
+  const batched = (withoutContextTokens > (input.explore ? basePromptLimit : limits.maxPromptTokens) || canSplitForBudget) && redactedReviewableFiles.length > 0;
   if (!batched) {
-    const budgetResult = checkBudget({
-      promptTokens,
-      maxInputTokens: budgetCfg.maxInputTokens,
-    });
-
+    const budgetResult = checkBudget({ promptTokens, maxInputTokens: budgetCfg.maxInputTokens });
     if (!budgetResult.ok) return { status: 'skipped-budget', reason: budgetResult.reason };
   }
 
   // Size guard (ADR-0013): a prompt too big for one reliable call goes straight to capped batches.
   if (batched) {
-    plan ??= batchFilesByTokenCap(redactedReviewableFiles, limits.batchTokens, reviewCfg.maxFileParts);
+    context.resetShownPatches();
+    const emptyBatchPrompt = buildReviewPrompt({ ...promptInput, files: [] });
+    const batchCap = canSplitForBudget
+      ? (explorationBatchCap(limits.batchTokens, budgetCfg.maxInputTokens, emptyBatchPrompt, renderManifest(manifestFiles, [])) ?? limits.batchTokens)
+      : limits.batchTokens;
+    plan ??= batchFilesByTokenCap(redactedReviewableFiles, batchCap, reviewCfg.maxFileParts);
     // A file too big for one batch is reviewed in parts (ADR-0045); the parts beyond
     // review.maxFileParts are not sent, and the file is reported as not fully reviewed.
     for (const skipped of plan.skippedParts) {
@@ -312,29 +315,18 @@ export async function runReview(input: RunReviewInput): Promise<ReviewRunResult>
     libraryDocs: input.libraryDocs,
     contextFor: context.selectForBatch,
     contextSent: (files: ContextFile[]) => context.markSent(files),
+    resetContext: () => context.resetShownPatches(),
     manifestFiles,
   };
-  // Each batch prompt is priced with its context and its manifest.
-  const callPromptTokens = plan
-    ? plan.batches.map((_, index, batches) => {
-        const batchPrompt = buildBatchPrompt({ ...promptArgs, batches }, index);
-        return estimateTokens(batchPrompt.system + batchPrompt.user);
-      })
-    : [promptTokens];
-
-  for (const callTokens of callPromptTokens) {
-    const callBudget = checkBudget({ promptTokens: callTokens, maxInputTokens: budgetCfg.maxInputTokens });
-    if (!callBudget.ok) return { status: 'skipped-budget', reason: callBudget.reason };
-  }
-  // A batched review sends no whole-PR prompt, but it does send every planned batch: their
-  // total is the input the review really costs, so it is bounded as well (ADR-0045, rule 3).
-  // Only the planned batches count: the parts beyond review.maxFileParts are never sent.
+  let callPromptTokens: number[];
   if (plan) {
-    const totalBudget = checkBudget({
-      promptTokens: callPromptTokens.reduce((sum, tokens) => sum + tokens, 0),
-      maxInputTokens: budgetCfg.maxInputTokens,
-    });
-    if (!totalBudget.ok) return { status: 'skipped-budget', reason: totalBudget.reason };
+    const fitted = fitBatchesToInputBudget(plan.batches, budgetCfg.maxInputTokens, promptArgs);
+    if (!fitted.ok) return { status: 'skipped-budget', reason: fitted.reason };
+    plan = { ...plan, batches: fitted.batches };
+    incompleteReasons.push(...fitted.skippedReasons);
+    callPromptTokens = fitted.callPromptTokens;
+  } else {
+    callPromptTokens = [promptTokens];
   }
 
   // Each call may return up to maxFindings findings, so its answer budget grows with them (ADR-0033).

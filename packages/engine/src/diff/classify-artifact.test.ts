@@ -6,6 +6,9 @@ describe('generated review artifacts', () => {
     'packages/db/migrations/meta/0241_snapshot.json',
     'migrations/meta/0001_snapshot.json',
     'packages\\db\\migrations\\meta\\0241_snapshot.json',
+    'drizzle/meta/0141_snapshot.json',
+    'packages/db/drizzle/meta/0001_snapshot.json',
+    'packages\\db\\drizzle\\meta\\0001_snapshot.json',
     'packages/contracts/openapi/openapi.json',
     'swagger.json',
     'docs/openapi.v1.json',
@@ -20,6 +23,7 @@ describe('generated review artifacts', () => {
     'src/openapi.ts',
     'docs/openapi-notes.md',
     'migrations/meta/_journal.json',
+    'drizzle/meta/_journal.json',
     'db/snapshot.json',
     'docs/specs/060/spec.md',
   ])('does not recognize %s', (path) => {

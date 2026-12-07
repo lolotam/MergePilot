@@ -165,7 +165,9 @@ export async function publishConsensus(
     ...completed.flatMap(({ br, rr }) =>
       rr.complete ? [] : [`${br.bot.name}: ${rr.result.incompleteReasons.join('; ') || 'incomplete'}`],
     ),
-    ...rows.filter((r) => r.status === 'failed').map((r) => `${r.name}: did not complete`),
+    ...rows
+      .filter((r) => r.status === 'failed')
+      .map((r) => (r.failureCode ? `${r.name}: did not complete (${r.failureCode})` : `${r.name}: did not complete`)),
   ];
   const explorations = runs.flatMap(({ bot }) => {
     const exploration = outcomes.find((outcome) => outcome.slot === bot.slot)?.pending?.outcome.exploration;
@@ -235,12 +237,26 @@ function isIncorporated(
   );
 }
 
+const KNOWN_FAILURE_CODE_RE = /\b(RATE_LIMIT|QUOTA|TIMEOUT|SERVER|NETWORK|INVALID_CREDENTIAL|BAD_REQUEST|CONTENT_FILTER)\b/;
+
+function failureCodeOf(outcome: BotOutcome | undefined): string | undefined {
+  const runResult = outcome?.pending?.outcome.runResult;
+  if (runResult?.status === 'failed') {
+    const code = KNOWN_FAILURE_CODE_RE.exec(runResult.reason)?.[1];
+    if (code) return code;
+  }
+  const detail = outcome?.pending?.finish?.detail ?? outcome?.result.detail ?? '';
+  return KNOWN_FAILURE_CODE_RE.exec(detail)?.[1];
+}
+
 function row(bot: PanelBot, outcome: BotOutcome | undefined): PanelBotRow {
   const finish = outcome?.pending?.finish;
   const status = finish?.status ?? outcome?.result.status ?? 'failed';
   // The bot's own run result, read once: its summary and what it withheld (ADR-0042).
   const runResult = outcome?.pending?.outcome.runResult;
   const completed = runResult?.status === 'completed' ? runResult : undefined;
+  const verificationSkipped = completed?.result.incompleteReasons.some((r) => r.startsWith('verification skipped:')) || undefined;
+  const failureCode = status === 'failed' ? failureCodeOf(outcome) : undefined;
   return {
     slot: bot.slot,
     name: bot.name,
@@ -252,6 +268,8 @@ function row(bot: PanelBot, outcome: BotOutcome | undefined): PanelBotRow {
     summary: completed?.summary,
     withheld: completed?.withheld,
     fallback: outcome?.pending?.outcome.fallback,
+    ...(verificationSkipped ? { verificationSkipped } : {}),
+    ...(failureCode ? { failureCode } : {}),
     ...(bot.skill ? { skill: bot.skill.name } : {}),
   };
 }

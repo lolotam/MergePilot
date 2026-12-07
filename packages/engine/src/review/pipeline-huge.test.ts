@@ -189,22 +189,24 @@ describe('runReview — huge PRs (ADR-0013)', () => {
     }
   });
 
-  it('skips a batched review whose planned batches are over the input budget in total', async () => {
+  it('reviews the planned batches that fit the input budget and discloses skipped batches (ADR-0057)', async () => {
     const files: PrFile[] = [
       { path: 'src/huge.ts', status: 'added', patch: patchOf(8000), changes: 8000 },
     ];
     const { model, calls } = scripted(() => ({ text: makeAnswerJson([]), finishReason: 'stop' }));
-    // Every planned batch fits on its own, but the batches together do not: the review is skipped.
+    // Planned batches fit individually, and a prefix fits maxInputTokens: review what fits and mark incomplete.
     const result = await run(
       hugeConfig({ batchTokens: 500, maxFileParts: 4 }, { perReviewUsd: 1, maxInputTokens: 8_000 }),
       model,
       files,
     );
 
-    expect(result.status).toBe('skipped-budget');
-    expect(calls).toHaveLength(0);
-    if (result.status === 'skipped-budget') {
-      expect(result.reason).toMatch(/^Estimated prompt tokens \(\d+\) exceed maxInputTokens limit \(8000\)\.$/);
+    expect(result.status).toBe('completed');
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.length).toBeLessThan(4);
+    if (result.status === 'completed') {
+      expect(result.complete).toBe(false);
+      expect(result.result.incompleteReasons.some((r) => r.includes('skipped: Estimated prompt tokens') && r.includes('maxInputTokens limit (8000)'))).toBe(true);
     }
   });
 

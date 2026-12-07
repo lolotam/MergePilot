@@ -47,8 +47,8 @@ export type SelectIncrementalFilesResult =
 const REVIEWS_PAGE_SIZE = 100;
 const MAX_COMPARE_FILES = 300;
 
-/** A drizzle migration snapshot: `packages/db/migrations/meta/0175_snapshot.json`. */
-const SNAPSHOT_PATH_RE = /(^|\/)migrations\/meta\/(\d+)_snapshot\.json$/;
+/** A drizzle migration snapshot: `packages/db/migrations/meta/0175_snapshot.json` or `drizzle/meta/0175_snapshot.json`. */
+const SNAPSHOT_PATH_RE = /(^|\/)(?:migrations|drizzle)\/meta\/(\d+)_snapshot\.json$/;
 
 /**
  * Finds the hidden MergePilot marker of the most recent review

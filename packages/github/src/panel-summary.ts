@@ -32,6 +32,10 @@ export interface PanelBotRow {
   withheld?: readonly WithheldItem[] | undefined;
   /** Why a fallback model answered for this bot (`modelLabel` is then the fallback model). */
   fallback?: FallbackReason | undefined;
+  /** True when the bot completed with `verification skipped:` in incomplete reasons. */
+  verificationSkipped?: boolean | undefined;
+  /** Safe uppercase failure class (`RATE_LIMIT`, `QUOTA`, `TIMEOUT`, ...). */
+  failureCode?: string | undefined;
   /** The name of the bot's review skill (ADR-0034); left out on Default. */
   skill?: string | undefined;
 }
@@ -170,8 +174,33 @@ const AR: Labels = {
 };
 
 const cell = (text: string): string => text.replace(/[|`\r\n]/g, ' ').trim();
+const SAFE_FAILURE_CODE_RE = /^[A-Z][A-Z0-9_]{1,24}$/;
+
+/** Status column text: discloses fallback, skipped verification, or safe failure code without breaking table pipes. */
+function renderBotStatus(bot: PanelBotRow, labels: Labels, isArabic: boolean): string {
+  if (bot.status === 'completed') {
+    if (bot.fallback && bot.verificationSkipped) {
+      return isArabic ? '✅ اكتملت (احتياطي، بدون تحقق)' : '✅ completed (fallback, unverified)';
+    }
+    if (bot.fallback) {
+      return isArabic ? '✅ اكتملت (نموذج احتياطي)' : '✅ completed (ran on fallback)';
+    }
+    if (bot.verificationSkipped) {
+      return isArabic ? '✅ اكتملت (تخطي التحقق)' : '✅ completed (verification skipped)';
+    }
+    return labels.status.completed;
+  }
+  if (bot.status === 'failed') {
+    if (bot.failureCode && SAFE_FAILURE_CODE_RE.test(bot.failureCode)) {
+      return isArabic ? `❌ فشلت (${bot.failureCode})` : `❌ failed (${bot.failureCode})`;
+    }
+    return labels.status.failed;
+  }
+  return labels.status.skipped;
+}
 
 function renderTable(input: PanelSummaryInput, labels: Labels): string {
+  const isArabic = input.language === 'ar';
   // The Skill column appears only when a bot has a skill, so a panel without skills reads as before.
   const withSkill = input.bots.some((bot) => bot.skill);
   const columns = withSkill ? [...labels.columns.slice(0, 3), labels.skillColumn, ...labels.columns.slice(3)] : labels.columns;
@@ -182,7 +211,8 @@ function renderTable(input: PanelSummaryInput, labels: Labels): string {
     const cost = typeof bot.costUsd === 'number' ? `$${bot.costUsd.toFixed(4)}` : '—';
     const logo = renderBotLogo(input.baseUrl, bot.logo);
     const skill = withSkill ? ` ${bot.skill ? escapeInline(bot.skill) : '—'} |` : '';
-    return `| ${logo} | **${escapeInline(bot.name)}** | \`${cell(bot.modelLabel)}\` |${skill} ${labels.status[bot.status]} | ${findings} | ${cost} |`;
+    const status = renderBotStatus(bot, labels, isArabic);
+    return `| ${logo} | **${escapeInline(bot.name)}** | \`${cell(bot.modelLabel)}\` |${skill} ${status} | ${findings} | ${cost} |`;
   });
   return [head, rule, ...rows].join('\n');
 }

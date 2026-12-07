@@ -16,7 +16,7 @@ For each changed file, go through the list:
 - **Banned patterns.** Any construct the rules list as banned, including in tests and scripts when the rule does not exclude them.
 - **Required comments and language.** Doc comments the rules require (for example "every exported function has an Arabic doc comment"), user-visible text that must live in i18n dictionaries, files that must stay in one language.
 - **Required companions.** A change the rules say must come with another one: a migration with its rollback note, an endpoint with its authorization test, an ADR for an architectural decision, a decisions-log entry, an update to both the producer and the consumer of a contract.
-- **Secrets and logging rules.** Values the rules say must never reach logs, errors, prompts or the UI.
+- **Secrets and logging rules.** Values the rules say must never reach logs, errors, prompts or the UI, and any durable audit or refusal log entry the rules require on new or modified early-return, refusal or error branches.
 
 Report a broken rule as category `project-rule`, quote the offending code in `evidence`, and put the rule's file and section in `ruleRef` (for example `AGENTS.md §Boundaries`).
 
