@@ -402,5 +402,13 @@ export const en: I18nDictionary = {
   installSuccessDesc: 'The installation is now linked to your workspace and will review eligible pull requests.',
   goToWorkspaceDashboard: 'Go to dashboard',
   missingInstallId: 'Installation ID is missing from the URL.',
+  overviewPausedTitle: 'Automatic reviews are paused',
+  overviewPausedDesc: 'All reviewer bots are currently turned off in workspace settings.',
+  overviewQuotaTitle: 'Provider quota or rate limit reached',
+  overviewQuotaDesc: 'A recent review failed due to provider quota or rate limits ({provider}). Check credentials or fallback models.',
+  overviewFailedStreakTitle: 'Repeated review failures detected',
+  overviewFailedStreakDesc: 'The last {count} finished review runs failed. Inspect run details to resolve the issue.',
+  overviewOpenSettings: 'Open settings',
+  overviewOpenRuns: 'Inspect runs',
 
 };

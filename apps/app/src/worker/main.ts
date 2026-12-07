@@ -17,6 +17,7 @@ import { createGitHubAppFactory } from './github-app-factory.js';
 import { processPauseCommandJob } from './process-pause-command.js';
 import { processReviewCommandJob } from './process-review-command.js';
 import { processReviewJob } from './process-review.js';
+import { ProviderCooldownTracker } from './provider-cooldown.js';
 import { startMaintenanceScheduler, type MaintenanceScheduler } from './retention-schedule.js';
 import { startWebScanRuntime, type WebScanRuntime } from '../webscan/runtime.js';
 import { RedisWebScanEventBus } from '../webscan/events.js';
@@ -106,10 +107,13 @@ export function createReviewWorker(
 ): Worker<QueueJobData> {
   const concurrency = options?.concurrency ?? DEFAULT_WORKER_CONCURRENCY;
   const connection = options?.connection ?? { host: 'localhost', port: 6379 };
+  const workerDeps: ProcessReviewDeps = deps.providerCooldown
+    ? deps
+    : { ...deps, providerCooldown: new ProviderCooldownTracker() };
 
   const worker = new Worker<QueueJobData>(
     'reviews',
-    (job: Job<QueueJobData>) => dispatchQueueJob(job, deps),
+    (job: Job<QueueJobData>) => dispatchQueueJob(job, workerDeps),
     {
       concurrency,
       connection,
@@ -191,6 +195,7 @@ export async function createWorker(options?: WorkerOptions): Promise<WorkerInsta
     githubAppFactory,
     logger: workerLog,
     baseUrl: config.baseUrl,
+    providerCooldown: new ProviderCooldownTracker(),
     ...(options?.log ? { log: options.log } : {}),
   };
 
