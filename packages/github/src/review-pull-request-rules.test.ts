@@ -90,4 +90,46 @@ describe('reviewPullRequest — nested rules and verification disclosure (ADR-00
     expect(body).not.toContain('Incomplete review');
     expect(body).not.toContain('status=partial');
   });
+
+  it('always loads root AGENTS.md at baseSha even when config.review.rulesFiles customizes rules paths', async () => {
+    const customConfig = {
+      provider: 'anthropic',
+      model: 'claude-x',
+      language: 'en',
+      review: { maxFindings: 5, minSeverity: 'medium', exclude: [], rulesFiles: ['docs/custom.md'], pathInstructions: [], verify: true, maxRulesTokens: 12_000 },
+      budget: { perReviewUsd: 1, maxInputTokens: 200_000 },
+      audit: { enabled: false, output: 'summary', maxFiles: 200, include: ['**/*'], exclude: [] },
+    } as unknown as MergePilotConfig;
+    const customClient: GitHubClient = {
+      listPullRequestFilesPage: async () => [
+        { filename: 'apps/api/route.ts', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: '@@ -1,1 +1,2 @@\n old\n+new line' },
+      ],
+      getPullRequest: async () => ({ head: { sha: headSha } }),
+      listReviewsPage: async () => [],
+      createReview: async () => ({ id: 1 }),
+      compareCommits: async () => null,
+      getFileContent: async ({ path, ref }) => {
+        if (path === 'AGENTS.md') {
+          return ref === baseSha ? 'Root rule: log every refusal.' : 'HEAD_LEAK';
+        }
+        return null;
+      },
+    };
+    const seenRequests: ReviewModelRequest[] = [];
+    const customModel: ReviewModel = {
+      label: 'anthropic:claude-x',
+      generate: async (req) => {
+        seenRequests.push(req);
+        return { text: JSON.stringify({ summary: 'Clean.', findings: [] }), finishReason: 'stop' };
+      },
+    };
+    await reviewPullRequest({
+      client: customClient, owner: 'o', repo: 'r', pullNumber: 1, headSha, baseSha, prTitle: 'T', prBody: '',
+      config: customConfig, configHash: 'cfg', rulesFiles: [], model: customModel, publisherLogin: 'mergepilot[bot]',
+    });
+    const prompt = seenRequests[0]?.user ?? '';
+    expect(prompt).toContain('<<<REVIEW_CRITERIA:RULES_FILE:AGENTS.md>>>');
+    expect(prompt).toContain('Root rule: log every refusal.');
+    expect(prompt).not.toContain('HEAD_LEAK');
+  });
 });

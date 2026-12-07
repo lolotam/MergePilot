@@ -147,4 +147,51 @@ describe('rebuildMissingPatches on a snapshot that cannot be compared (ADR-0045,
     // The patch GitHub sent is dropped too: the whole snapshot is never sent.
     expect(result.files[0]!.patch).toBeUndefined();
   });
+
+  it('diffs added snapshots under drizzle/meta/ against their previous snapshot', async () => {
+    const dir = 'drizzle/meta';
+    const prev = `${dir}/0001_snapshot.json`;
+    const curr = `${dir}/0002_snapshot.json`;
+    const file: PullRequestFile = {
+      path: curr,
+      status: 'added',
+      additions: 3,
+      deletions: 0,
+      changes: 3,
+      patch: WHOLE_FILE_PATCH,
+    };
+    const { client } = fakeClient(
+      { [`base-sha:${prev}`]: PREVIOUS_CONTENT, [`head-sha:${curr}`]: NEW_CONTENT },
+      { [`base-sha:${dir}`]: ['0001_snapshot.json'] },
+    );
+
+    const result = await rebuildMissingPatches(client, [file], OPTS);
+
+    expect(result.failed).toEqual([]);
+    expect(result.snapshotDiffs).toEqual([{ path: curr, previous: '0001_snapshot.json' }]);
+    expect(result.files[0]!.patch).toContain('compared with 0001_snapshot.json');
+    expect(result.files[0]!.patch).toContain('+  "version": "8"');
+    expect(result.files[0]!.patch).not.toContain('"version": "7"');
+  });
+
+  it('does not read an excluded predecessor snapshot and drops the whole-file patch (#218)', async () => {
+    const { client, reads } = fakeClient(
+      {
+        [`base-sha:${PREVIOUS_SNAPSHOT}`]: PREVIOUS_CONTENT,
+        [`head-sha:${NEW_SNAPSHOT}`]: NEW_CONTENT,
+      },
+      { [`base-sha:${SNAPSHOT_DIR}`]: ['0175_snapshot.json'] },
+    );
+
+    const result = await rebuildMissingPatches(client, [snapshotFile()], {
+      ...OPTS,
+      exclude: ['**/0175_snapshot.json'],
+    });
+
+    expect(reads).not.toContain(`base-sha:${PREVIOUS_SNAPSHOT}`);
+    expect(result.failed).toEqual([{ path: NEW_SNAPSHOT, reason: 'snapshot diff failed (read)' }]);
+    expect(result.rebuilt).toEqual([]);
+    expect(result.snapshotDiffs).toEqual([]);
+    expect(result.files[0]!.patch).toBeUndefined();
+  });
 });

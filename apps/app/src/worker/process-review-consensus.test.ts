@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { LlmFailure } from '@mergepilot/engine';
 import { renderFindingComment } from '@mergepilot/github';
 import type { JudgeSettings } from '../core/types.js';
 import { BASE_URL, finding, HEAD, panelSetup, PUBLISHER } from './panel.fixtures.js';
@@ -317,5 +318,37 @@ describe('processReviewJob — consensus mode', () => {
     expect(h.created[0]!.comments).toHaveLength(0);
     expect(h.created[0]!.body).toContain('Rejected by verification');
     expect(h.created[0]!.body).toContain('Lonely rejected claim');
+  });
+
+  it('surfaces verificationSkipped and uppercase failure codes in consensus rows and incomplete reasons', async () => {
+    const h = await panelSetup({ settings: consensus(1), bots: [{ slot: 2, name: 'Owl' }] });
+    h.deps.createModelForProvider = async (cfg) => {
+      const name = cfg.model ?? '';
+      let calls = 0;
+      return {
+        label: `${cfg.provider}:${name}`,
+        generate: async () => {
+          calls++;
+          if (name === 'bot2-model') {
+            throw new LlmFailure({ code: 'RATE_LIMIT', provider: 'openai', message: 'usage limit reached' });
+          }
+          if (calls === 1) {
+            return {
+              text: JSON.stringify({ summary: 'Found one.', findings: [finding('Real issue')] }),
+              finishReason: 'stop' as const,
+              usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 },
+            };
+          }
+          throw new LlmFailure({ code: 'RATE_LIMIT', provider: 'anthropic', message: '429 rate limit' });
+        },
+      };
+    };
+
+    const result = await processReviewJob(h.job, h.deps);
+    expect(result.status).toBe('completed');
+    const body = h.created[0]?.body ?? '';
+    expect(body).toContain('| **MergePilot** | `anthropic:main-model` | ✅ completed (verification skipped) | 1 |');
+    expect(body).toContain('| **Owl** | `openai:bot2-model` | ❌ failed (RATE_LIMIT) | — | — |');
+    expect(body).toContain('Owl: did not complete (RATE_LIMIT)');
   });
 });

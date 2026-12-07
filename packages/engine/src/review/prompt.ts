@@ -280,10 +280,10 @@ the label "Also at:" stays in English whatever language the body uses. Do not st
 /** The owner's rules apply to every changed file they cover, not to the first one. */
 const RULES_CHECK = `\
 RULES CHECK: before you conclude, take each concrete, checkable rule in the REVIEW_CRITERIA blocks \
-(required or banned patterns, required logging or audit rows, ownership or tenant scoping, import \
-and layer boundaries, required comments or tests) and check it against every changed file it \
-applies to, not only the first one. Report a broken rule with "category": "project-rule" and the \
-rule's place in "ruleRef"; use one finding per broken rule, with "Also at:" for the other places. \
+(required or banned patterns, required refusal/error or audit logging on early returns, ownership or \
+tenant scoping, import and layer boundaries, required comments or tests) and check it against every \
+changed file it applies to, not only the first one. Report a broken rule with "category": "project-rule" \
+and the rule's place in "ruleRef"; use one finding per broken rule, with "Also at:" for the other places. \
 Skip only rules too vague to check against the code.`;
 
 const EDGE_INPUTS = `\

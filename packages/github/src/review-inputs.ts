@@ -78,6 +78,8 @@ export async function gatherReviewInputs(client: GitHubClient, params: ReviewInp
       repo,
       baseSha: params.baseSha,
       rulesFiles: params.rulesFiles,
+      configuredPaths: config.review.rulesFiles,
+      includeRoot: true,
       changedPaths: params.files.map((f) => f.path),
       maxRulesTokens: config.review.maxRulesTokens,
     }),

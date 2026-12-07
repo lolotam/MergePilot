@@ -90,7 +90,7 @@ function isGeneratedPath(filePath: string): boolean {
 export function isGeneratedArtifactPath(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, '/');
   const basename = normalized.slice(normalized.lastIndexOf('/') + 1);
-  return /(^|\/)migrations\/meta\/\d+_snapshot\.json$/.test(normalized)
+  return /(^|\/)(?:migrations|drizzle)\/meta\/\d+_snapshot\.json$/.test(normalized)
     || /^(openapi|swagger)([.-][\w.-]+)?\.json$/i.test(basename);
 }
 
