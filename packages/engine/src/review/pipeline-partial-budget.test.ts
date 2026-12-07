@@ -124,4 +124,87 @@ describe('runReview — partial batch coverage under budget.maxInputTokens (ADR-
     expect(result.status).toBe('skipped-budget');
     expect(requests).toHaveLength(0);
   });
+
+  it('preserves leftOut context for an added file in a dropped batch instead of marking it shownAsPatch', async () => {
+    const files: PrFile[] = [
+      { path: 'src/a.ts', status: 'added', patch: patchLines(60), changes: 60 },
+      { path: 'src/c.ts', status: 'added', patch: patchLines(60), changes: 60 },
+      { path: 'src/d.ts', status: 'added', patch: patchLines(60), changes: 60 },
+    ];
+    const base = makeConfig();
+    const review: MergePilotConfig['review'] = { ...base.review, maxPromptTokens: 1, batchTokens: 450, contextTokens: 10_000, batchContextTokens: 500 };
+    const baseline = recorder();
+    await runReview({
+      config: makeConfig({ review, budget: { perReviewUsd: 5, maxInputTokens: 200_000 } }),
+      pr: { title: 'Big PR', body: '' },
+      files,
+      rulesFiles: [],
+      model: baseline.model,
+      knownSecrets: [],
+    });
+    const oneBatchLimit = estimateTokens(baseline.requests[0]!.system + baseline.requests[0]!.user) + 80;
+
+    // src/c.ts is an added file offered as import context for dropped src/d.ts: whole() must not hide it from leftOut.
+    const contextFiles: RepositoryContextFile[] = [
+      { path: 'src/c.ts', content: 'export const c = 1;', reason: 'import', kind: 'import', forPaths: ['src/d.ts'] },
+    ];
+    const bounded = recorder();
+    const result = await runReview({
+      config: makeConfig({ review, budget: { perReviewUsd: 5, maxInputTokens: oneBatchLimit } }),
+      pr: { title: 'Big PR', body: '' },
+      files,
+      rulesFiles: [],
+      contextFiles,
+      model: bounded.model,
+      knownSecrets: [],
+    });
+
+    expect(bounded.requests).toHaveLength(1);
+    expect(result.status).toBe('completed');
+    if (result.status === 'completed') {
+      expect(result.context?.leftOut).toContain('src/c.ts');
+    }
+  });
+
+  it('re-verifies kept batches after dropped batches expand manifest text to not reviewed', async () => {
+    const files: PrFile[] = Array.from({ length: 8 }, (_, i) => ({
+      path: `src/m${i}.ts`,
+      status: 'added' as const,
+      patch: patchLines(60),
+      changes: 60,
+    }));
+    const base = makeConfig();
+    const review: MergePilotConfig['review'] = { ...base.review, maxPromptTokens: 1, batchTokens: 450 };
+    const probe = recorder();
+    await runReview({
+      config: makeConfig({ review, budget: { perReviewUsd: 5, maxInputTokens: 200_000 } }),
+      pr: { title: 'Manifest growth', body: '' },
+      files,
+      rulesFiles: [],
+      model: probe.model,
+      knownSecrets: [],
+    });
+    expect(probe.requests).toHaveLength(8);
+    // Two batches fit under "batch N" labels, but changing 6 trailing entries to "not reviewed" adds ~15 tokens.
+    const tightLimit = probe.requests.slice(0, 2).reduce((s, r) => s + estimateTokens(r.system + r.user), 0) + 1;
+
+    const bounded = recorder();
+    const result = await runReview({
+      config: makeConfig({ review, budget: { perReviewUsd: 5, maxInputTokens: tightLimit } }),
+      pr: { title: 'Manifest growth', body: '' },
+      files,
+      rulesFiles: [],
+      model: bounded.model,
+      knownSecrets: [],
+    });
+
+    const totalActualTokens = bounded.requests.reduce((s, r) => s + estimateTokens(r.system + r.user), 0);
+    expect(totalActualTokens).toBeLessThanOrEqual(tightLimit);
+    expect(bounded.requests).toHaveLength(1);
+    expect(result.status).toBe('completed');
+    if (result.status === 'completed') {
+      expect(result.complete).toBe(false);
+      expect(result.result.incompleteReasons.some((r) => r.startsWith('batch 2 ('))).toBe(true);
+    }
+  });
 });

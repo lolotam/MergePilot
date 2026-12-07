@@ -142926,46 +142926,74 @@ async function executeBatchedReview(input2) {
 }
 
 function fitBatchesToInputBudget(batches, maxInputTokens, promptArgs) {
-  const keptBatches = [];
-  const skippedReasons = [];
+  const keptEntries = [];
+  const skippedByIndex = /* @__PURE__ */ new Map();
   let usedTokens = 0;
   let firstRejectReason;
+  const recordSkip = (index, batch, reason) => {
+    firstRejectReason ??= reason;
+    const label = `batch ${index + 1} (${describePaths(batch.map((file2) => file2.path))})`;
+    skippedByIndex.set(index, `${label}: skipped: ${reason}`);
+  };
   for (let index = 0; index < batches.length; index++) {
     const batch = batches[index];
+    promptArgs.resetContext?.();
     const measuredPrompt = buildBatchPrompt({ ...promptArgs, contextSent: void 0, batches }, index);
     const tokens = estimateTokens(measuredPrompt.system + measuredPrompt.user);
     const single = checkBudget({ promptTokens: tokens, maxInputTokens });
-    const cumulative = checkBudget({ promptTokens: usedTokens + tokens, maxInputTokens });
     if (!single.ok) {
-      firstRejectReason ??= single.reason;
-      const label = `batch ${index + 1} (${describePaths(batch.map((file2) => file2.path))})`;
-      skippedReasons.push(`${label}: skipped: ${single.reason}`);
+      recordSkip(index, batch, single.reason);
       continue;
     }
+    const cumulative = checkBudget({ promptTokens: usedTokens + tokens, maxInputTokens });
     if (!cumulative.ok) {
-      firstRejectReason ??= cumulative.reason;
-      const label = `batch ${index + 1} (${describePaths(batch.map((file2) => file2.path))})`;
-      skippedReasons.push(`${label}: skipped: ${cumulative.reason}`);
+      recordSkip(index, batch, cumulative.reason);
       continue;
     }
-    keptBatches.push(batch);
+    keptEntries.push({ index, batch });
     usedTokens += tokens;
   }
-  if (keptBatches.length === 0) {
-    return {
-      ok: false,
-      reason: firstRejectReason ?? `Estimated prompt tokens exceed maxInputTokens limit (${maxInputTokens}).`
-    };
+  while (keptEntries.length > 0) {
+    promptArgs.resetContext?.();
+    const keptOnly = keptEntries.map((entry) => entry.batch);
+    let runningTokens = 0;
+    let overflowReason;
+    for (let idx = 0; idx < keptOnly.length; idx++) {
+      const prompt = buildBatchPrompt({ ...promptArgs, contextSent: void 0, batches: keptOnly }, idx);
+      const tokens = estimateTokens(prompt.system + prompt.user);
+      const single = checkBudget({ promptTokens: tokens, maxInputTokens });
+      if (!single.ok) {
+        overflowReason = single.reason;
+        break;
+      }
+      const cumulative = checkBudget({ promptTokens: runningTokens + tokens, maxInputTokens });
+      if (!cumulative.ok) {
+        overflowReason = cumulative.reason;
+        break;
+      }
+      runningTokens += tokens;
+    }
+    if (!overflowReason) {
+      promptArgs.resetContext?.();
+      const callPromptTokens = keptOnly.map((_, index) => {
+        const prompt = buildBatchPrompt({ ...promptArgs, batches: keptOnly }, index);
+        return estimateTokens(prompt.system + prompt.user);
+      });
+      const skippedReasons = [...skippedByIndex.entries()].sort(([a], [b]) => a - b).map(([, message]) => message);
+      return {
+        ok: true,
+        batches: keptOnly,
+        callPromptTokens,
+        skippedReasons
+      };
+    }
+    const dropped = keptEntries.pop();
+    recordSkip(dropped.index, dropped.batch, overflowReason);
   }
-  const callPromptTokens = keptBatches.map((_, index) => {
-    const prompt = buildBatchPrompt({ ...promptArgs, batches: keptBatches }, index);
-    return estimateTokens(prompt.system + prompt.user);
-  });
+  promptArgs.resetContext?.();
   return {
-    ok: true,
-    batches: keptBatches,
-    callPromptTokens,
-    skippedReasons
+    ok: false,
+    reason: firstRejectReason ?? `Estimated prompt tokens exceed maxInputTokens limit (${maxInputTokens}).`
   };
 }
 
@@ -143190,6 +143218,10 @@ var ContextPlan = class {
         this.sent.set(key, file2);
       }
     }
+  }
+  /** Clears patch-suppression markers recorded during discarded whole-PR or dry-run batch passes. */
+  resetShownPatches() {
+    this.shownAsPatch.clear();
   }
   /** Selects batch context without recording it; rendered prompts may still remove files. */
   selectForBatch = (batch, maxTokens = Infinity) => {
@@ -145414,17 +145446,16 @@ async function runReview(input2) {
     prompt = buildReviewPrompt({ ...promptInput, contextFiles: wholeContext });
     promptTokens = estimateTokens(prompt.system + prompt.user);
   }
-  const canSplitForBudget = withoutContextTokens > budgetCfg.maxInputTokens && (redactedReviewableFiles.length > 1 || redactedReviewableFiles[0] !== void 0 && estimateTokens(redactedReviewableFiles[0].patch) > limits2.batchTokens);
+  const firstOversized = redactedReviewableFiles[0] !== void 0 && estimateTokens(redactedReviewableFiles[0].patch) > limits2.batchTokens;
+  const canSplitForBudget = withoutContextTokens > budgetCfg.maxInputTokens && (redactedReviewableFiles.length > 1 || firstOversized);
   const batched = (withoutContextTokens > (input2.explore ? basePromptLimit : limits2.maxPromptTokens) || canSplitForBudget) && redactedReviewableFiles.length > 0;
   if (!batched) {
-    const budgetResult = checkBudget({
-      promptTokens,
-      maxInputTokens: budgetCfg.maxInputTokens
-    });
+    const budgetResult = checkBudget({ promptTokens, maxInputTokens: budgetCfg.maxInputTokens });
     if (!budgetResult.ok)
       return { status: "skipped-budget", reason: budgetResult.reason };
   }
   if (batched) {
+    context.resetShownPatches();
     const emptyBatchPrompt = buildReviewPrompt({ ...promptInput, files: [] });
     const batchCap = canSplitForBudget ? explorationBatchCap(limits2.batchTokens, budgetCfg.maxInputTokens, emptyBatchPrompt, renderManifest(manifestFiles, [])) ?? limits2.batchTokens : limits2.batchTokens;
     plan ??= batchFilesByTokenCap(redactedReviewableFiles, batchCap, reviewCfg.maxFileParts);
@@ -145448,6 +145479,7 @@ async function runReview(input2) {
     libraryDocs: input2.libraryDocs,
     contextFor: context.selectForBatch,
     contextSent: (files2) => context.markSent(files2),
+    resetContext: () => context.resetShownPatches(),
     manifestFiles
   };
   let callPromptTokens;
@@ -199924,6 +199956,7 @@ function ancestorDirectories(path12) {
   return parts.map((_, index) => parts.slice(0, parts.length - index).join("/"));
 }
 var depthOf = (path12) => path12.includes("/") ? path12.split("/").length : 0;
+var normalizeRulePath = (path12) => path12.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
 async function readCandidates(client, params, candidates, leftOut) {
   const found = /* @__PURE__ */ new Map();
   for (let i2 = 0; i2 < candidates.length; i2 += READ_CONCURRENCY) {
@@ -199973,10 +200006,15 @@ async function withNestedRulesFiles(client, params) {
     if (file2.content.endsWith(TRUNCATION_NOTE))
       leftOut.push(`${file2.path} (truncated at 100 KB)`);
   }
-  const seenPaths = new Set(baseConfigured.map((f3) => f3.path));
-  const missingConfigured = [...new Set(params.configuredPaths ?? [])].filter((path12) => !seenPaths.has(path12));
-  for (const path12 of missingConfigured)
-    seenPaths.add(path12);
+  const seenPaths = new Set(baseConfigured.map((f3) => normalizeRulePath(f3.path)));
+  const missingConfigured = [];
+  for (const rawPath of params.configuredPaths ?? []) {
+    const normalized = normalizeRulePath(rawPath);
+    if (!normalized || seenPaths.has(normalized))
+      continue;
+    seenPaths.add(normalized);
+    missingConfigured.push(normalized);
+  }
   if (missingConfigured.length > 0) {
     const configuredFound = await readCandidates(client, params, missingConfigured, leftOut);
     for (const path12 of missingConfigured) {

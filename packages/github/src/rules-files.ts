@@ -43,6 +43,7 @@ export function ancestorDirectories(path: string): string[] {
 }
 
 const depthOf = (path: string): number => (path.includes('/') ? path.split('/').length : 0);
+const normalizeRulePath = (path: string): string => path.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
 
 /** Reads the candidate paths at the base commit, a few at a time; unreadable ones go to `leftOut`. */
 async function readCandidates(
@@ -117,9 +118,14 @@ export async function withNestedRulesFiles(client: GitHubClient, params: NestedR
     if (file.content.endsWith(TRUNCATION_NOTE)) leftOut.push(`${file.path} (truncated at 100 KB)`);
   }
 
-  const seenPaths = new Set(baseConfigured.map((f) => f.path));
-  const missingConfigured = [...new Set(params.configuredPaths ?? [])].filter((path) => !seenPaths.has(path));
-  for (const path of missingConfigured) seenPaths.add(path);
+  const seenPaths = new Set(baseConfigured.map((f) => normalizeRulePath(f.path)));
+  const missingConfigured: string[] = [];
+  for (const rawPath of params.configuredPaths ?? []) {
+    const normalized = normalizeRulePath(rawPath);
+    if (!normalized || seenPaths.has(normalized)) continue;
+    seenPaths.add(normalized);
+    missingConfigured.push(normalized);
+  }
   if (missingConfigured.length > 0) {
     const configuredFound = await readCandidates(client, params, missingConfigured, leftOut);
     for (const path of missingConfigured) {

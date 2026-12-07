@@ -274,25 +274,17 @@ export async function runReview(input: RunReviewInput): Promise<ReviewRunResult>
   // Token and cost budgets count only the context retained in the prompt.
   // A review that will be batched sends no whole-PR prompt: each batch is checked and fitted
   // against maxInputTokens below, so oversized multi-batch PRs review what fits instead of skipping all files.
-  const canSplitForBudget =
-    withoutContextTokens > budgetCfg.maxInputTokens &&
-    (redactedReviewableFiles.length > 1 ||
-      (redactedReviewableFiles[0] !== undefined &&
-        estimateTokens(redactedReviewableFiles[0].patch) > limits.batchTokens));
-  const batched =
-    (withoutContextTokens > (input.explore ? basePromptLimit : limits.maxPromptTokens) || canSplitForBudget) &&
-    redactedReviewableFiles.length > 0;
+  const firstOversized = redactedReviewableFiles[0] !== undefined && estimateTokens(redactedReviewableFiles[0].patch) > limits.batchTokens;
+  const canSplitForBudget = withoutContextTokens > budgetCfg.maxInputTokens && (redactedReviewableFiles.length > 1 || firstOversized);
+  const batched = (withoutContextTokens > (input.explore ? basePromptLimit : limits.maxPromptTokens) || canSplitForBudget) && redactedReviewableFiles.length > 0;
   if (!batched) {
-    const budgetResult = checkBudget({
-      promptTokens,
-      maxInputTokens: budgetCfg.maxInputTokens,
-    });
-
+    const budgetResult = checkBudget({ promptTokens, maxInputTokens: budgetCfg.maxInputTokens });
     if (!budgetResult.ok) return { status: 'skipped-budget', reason: budgetResult.reason };
   }
 
   // Size guard (ADR-0013): a prompt too big for one reliable call goes straight to capped batches.
   if (batched) {
+    context.resetShownPatches();
     const emptyBatchPrompt = buildReviewPrompt({ ...promptInput, files: [] });
     const batchCap = canSplitForBudget
       ? (explorationBatchCap(limits.batchTokens, budgetCfg.maxInputTokens, emptyBatchPrompt, renderManifest(manifestFiles, [])) ?? limits.batchTokens)
@@ -323,6 +315,7 @@ export async function runReview(input: RunReviewInput): Promise<ReviewRunResult>
     libraryDocs: input.libraryDocs,
     contextFor: context.selectForBatch,
     contextSent: (files: ContextFile[]) => context.markSent(files),
+    resetContext: () => context.resetShownPatches(),
     manifestFiles,
   };
   let callPromptTokens: number[];

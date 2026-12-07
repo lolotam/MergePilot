@@ -182,4 +182,17 @@ describe('withNestedRulesFiles (ADR-0028)', () => {
     expect(out.leftOut).toContain('AGENTS.md (truncated at 100 KB)');
     expect(out.rulesFiles[0]?.content).toContain('[Truncated: file exceeds 100 KB]');
   });
+
+  it('normalizes leading ./ in configuredPaths so root AGENTS.md is read only once', async () => {
+    const { client, reads } = repoClient({ 'AGENTS.md': 'root agents' });
+    const out = await withNestedRulesFiles(client, {
+      ...params,
+      rulesFiles: [],
+      configuredPaths: ['./AGENTS.md'],
+      includeRoot: true,
+      changedPaths: ['src/a.ts'],
+    });
+    expect(out.rulesFiles).toEqual([{ path: 'AGENTS.md', content: 'root agents' }]);
+    expect(reads.filter((r) => r.path === 'AGENTS.md')).toHaveLength(1);
+  });
 });
