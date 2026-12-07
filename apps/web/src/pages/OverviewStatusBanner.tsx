@@ -11,6 +11,7 @@ export interface OverviewStatusBannerProps {
   runs?:
     | readonly Pick<ReviewRun, 'id' | 'status' | 'detail' | 'provider' | 'createdAt' | 'finishedAt'>[]
     | undefined;
+  now?: (() => number) | undefined;
 }
 
 const QUOTA_OR_RATE_LIMIT_RE =
@@ -49,13 +50,11 @@ function orderedFinishedRuns(
 
 function activeQuotaProviders(
   finishedRuns: ReadonlyArray<NonNullable<OverviewStatusBannerProps['runs']>[number]>,
+  currentMs: number,
 ): string[] {
-  let newestMs: number | null = null;
   const latestByProvider = new Map<string, (typeof finishedRuns)[number]>();
 
   for (const run of finishedRuns) {
-    const ms = parseRunMs(run);
-    if (ms !== null && (newestMs === null || ms > newestMs)) newestMs = ms;
     const providerKey = run.provider ?? 'unknown';
     if (!latestByProvider.has(providerKey)) {
       latestByProvider.set(providerKey, run);
@@ -67,7 +66,7 @@ function activeQuotaProviders(
     if (run.status !== 'failed') continue;
     if (!run.detail || !QUOTA_OR_RATE_LIMIT_RE.test(run.detail)) continue;
     const runMs = parseRunMs(run);
-    if (newestMs !== null && runMs !== null && newestMs - runMs > RECENT_WINDOW_MS) continue;
+    if (runMs !== null && currentMs - runMs > RECENT_WINDOW_MS) continue;
     affected.push(provider);
   }
   return affected;
@@ -100,7 +99,13 @@ const ICON_TONE_CLASSES: Record<AlertSpec['tone'], string> = {
  * Surfaces actionable workspace health warnings at the top of the overview page:
  * paused automation, recent provider quota/rate-limit exhaustion, or repeated failures.
  */
-export function OverviewStatusBanner({ workspaceId, settings, bots, runs = [] }: OverviewStatusBannerProps) {
+export function OverviewStatusBanner({
+  workspaceId,
+  settings,
+  bots,
+  runs = [],
+  now = Date.now,
+}: OverviewStatusBannerProps) {
   const { t } = useI18n();
   const alerts: AlertSpec[] = [];
 
@@ -120,7 +125,7 @@ export function OverviewStatusBanner({ workspaceId, settings, bots, runs = [] }:
   }
 
   const finished = orderedFinishedRuns(runs);
-  const quotaProviders = activeQuotaProviders(finished);
+  const quotaProviders = activeQuotaProviders(finished, now());
   if (quotaProviders.length > 0) {
     alerts.push({
       id: 'quota',

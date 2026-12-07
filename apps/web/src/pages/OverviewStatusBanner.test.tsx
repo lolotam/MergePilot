@@ -23,11 +23,13 @@ function makeBot(active: boolean): Pick<ReviewerBotDto, 'active'> {
   return { active };
 }
 
+const DEFAULT_NOW = () => Date.parse('2026-12-07T15:00:00.000Z');
+
 function renderBanner(props: Partial<OverviewStatusBannerProps> = {}) {
   return render(
     <I18nProvider initialLanguage="en">
       <MemoryRouter>
-        <OverviewStatusBanner workspaceId="ws-1" {...props} />
+        <OverviewStatusBanner workspaceId="ws-1" now={DEFAULT_NOW} {...props} />
       </MemoryRouter>
     </I18nProvider>,
   );
@@ -87,7 +89,7 @@ describe('OverviewStatusBanner', () => {
     failing.unmount();
 
     // Cleared once a newer run on the same provider completes.
-    renderBanner({
+    const recovered = renderBanner({
       runs: [
         makeRun({
           id: 'r-ok',
@@ -101,6 +103,22 @@ describe('OverviewStatusBanner', () => {
           provider: 'openai',
           detail: 'QUOTA exhausted',
           finishedAt: '2026-12-07T12:00:00.000Z',
+        }),
+      ],
+    });
+    expect(screen.queryByText('Provider quota or rate limit reached')).toBeNull();
+    recovered.unmount();
+
+    // Cleared once the last quota failure is older than 24h even if no newer run executed.
+    renderBanner({
+      now: () => Date.parse('2026-12-07T15:00:00.000Z'),
+      runs: [
+        makeRun({
+          id: 'r-stale-fail',
+          status: 'failed',
+          provider: 'openai',
+          detail: 'QUOTA exhausted',
+          finishedAt: '2026-12-05T12:00:00.000Z',
         }),
       ],
     });

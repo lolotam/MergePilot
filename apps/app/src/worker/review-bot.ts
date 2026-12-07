@@ -1,4 +1,12 @@
-import { createReviewModel, LlmFailure, redactSecrets, type ApiProviderId, type ReviewModel, type Secret } from '@mergepilot/engine';
+import {
+  createReviewModel,
+  LlmFailure,
+  redactSecrets,
+  REVIEW_LIMIT_DEFAULTS,
+  type ApiProviderId,
+  type ReviewModel,
+  type Secret,
+} from '@mergepilot/engine';
 import {
   MAIN_BOT_SLOT,
   WorkspaceDeletedError,
@@ -159,6 +167,7 @@ export async function runBot(ctx: PanelContext, br: BotRun, consensus?: BotFiles
         tracker: deps.providerCooldown,
         workspaceId,
         force: job.force,
+        callTimeoutMs: effectiveConfig.review.callTimeoutMs ?? REVIEW_LIMIT_DEFAULTS.callTimeoutMs,
         onCooldownSkip: ({ key, code, remainingMs }) => {
           deps.log?.(`Skipping ${key.label} during ${code} cooldown (${Math.ceil(remainingMs / 1000)}s left)`);
           logger.info(

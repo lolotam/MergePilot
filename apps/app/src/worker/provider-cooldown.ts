@@ -42,6 +42,8 @@ export interface WrapCooldownOptions {
   tracker: ProviderCooldownTracker;
   workspaceId: string;
   force?: boolean | undefined;
+  callTimeoutMs?: number | undefined;
+  callerSignal?: AbortSignal | undefined;
   onCooldownSkip?: (info: { key: CooldownKey; code: LlmFailureCode; remainingMs: number }) => void;
 }
 
@@ -181,12 +183,97 @@ export class ProviderCooldownTracker {
   }
 }
 
+async function runWithTimeoutTracking(
+  model: ReviewModel,
+  request: ReviewModelRequest,
+  key: CooldownKey,
+  options: WrapCooldownOptions,
+  callTimeoutMs: number,
+): Promise<ReviewModelResponse> {
+  const { tracker, callerSignal } = options;
+  const provider = providerFromLabel(model.label);
+  const startedAt = performance.now();
+  let outcomeRecorded = false;
+  let settled = false;
+  const recordOnce = (fn: () => void) => {
+    if (!outcomeRecorded) {
+      outcomeRecorded = true;
+      fn();
+    }
+  };
+  const makeTimeoutError = () =>
+    new LlmFailure({
+      code: 'TIMEOUT',
+      provider,
+      message: `${model.label} did not answer within ${Math.round(callTimeoutMs / 1000)}s (review.callTimeoutMs)`,
+    });
+
+  const outerSignal = request.signal;
+  const innerTimer = new AbortController();
+  const combinedSignal = outerSignal ? AbortSignal.any([outerSignal, innerTimer.signal]) : innerTimer.signal;
+
+  let rejectTimeout!: (error: LlmFailure) => void;
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    rejectTimeout = reject;
+  });
+  const timeoutHandle = setTimeout(() => {
+    innerTimer.abort();
+    const err = makeTimeoutError();
+    if (!callerSignal?.aborted) recordOnce(() => tracker.recordFailure(key, err));
+    if (!settled) rejectTimeout(err);
+  }, callTimeoutMs);
+
+  let rejectOuterAbort!: (error: LlmFailure) => void;
+  const outerAborted = new Promise<never>((_resolve, reject) => {
+    rejectOuterAbort = reject;
+  });
+  const onOuterAbort = () => {
+    if (settled) return;
+    const elapsed = performance.now() - startedAt;
+    innerTimer.abort();
+    // Distinguish outer `withCallTimeout` aborts from an earlier caller cancellation.
+    if (!callerSignal?.aborted && elapsed >= Math.max(1, callTimeoutMs - 2)) {
+      const err = makeTimeoutError();
+      recordOnce(() => tracker.recordFailure(key, err));
+      rejectOuterAbort(err);
+    } else {
+      outcomeRecorded = true;
+      rejectOuterAbort(new LlmFailure({ code: 'ABORTED', provider, message: 'review cancelled' }));
+    }
+  };
+  outerSignal?.addEventListener('abort', onOuterAbort, { once: true });
+
+  const callPromise = model.generate({ ...request, signal: combinedSignal });
+  // Prevent late adapter rejections after a timeout race has already settled.
+  void callPromise.catch(() => {});
+
+  try {
+    const response = await Promise.race([
+      callPromise,
+      timedOut,
+      ...(outerSignal ? [outerAborted] : []),
+    ]);
+    settled = true;
+    recordOnce(() => tracker.recordSuccess(key));
+    return response;
+  } catch (error) {
+    settled = true;
+    if (!outcomeRecorded && !outerSignal?.aborted && !callerSignal?.aborted) {
+      recordOnce(() => tracker.recordFailure(key, error));
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutHandle);
+    outerSignal?.removeEventListener('abort', onOuterAbort);
+  }
+}
+
 /**
  * Wraps a `ReviewModel` and its configured `fallbacks` so every model call consults
  * `tracker` before invoking the provider and records quota/timeout outcomes afterward.
  */
 export function wrapModelWithCooldown(model: ReviewModel, options: WrapCooldownOptions): ReviewModel {
-  const { tracker, workspaceId, force, onCooldownSkip } = options;
+  const { tracker, workspaceId, force, callTimeoutMs, callerSignal, onCooldownSkip } = options;
 
   return {
     label: model.label,
@@ -203,6 +290,11 @@ export function wrapModelWithCooldown(model: ReviewModel, options: WrapCooldownO
       ? { fallbacks: model.fallbacks.map((fallback) => wrapModelWithCooldown(fallback, options)) }
       : {}),
     async generate(request: ReviewModelRequest): Promise<ReviewModelResponse> {
+      const provider = providerFromLabel(model.label);
+      if (request.signal?.aborted || callerSignal?.aborted) {
+        throw new LlmFailure({ code: 'ABORTED', provider, message: 'review cancelled' });
+      }
+
       const key: CooldownKey = { workspaceId, label: model.label, authMethod: model.authMethod };
       if (!force) {
         const active = tracker.check(key);
@@ -210,11 +302,15 @@ export function wrapModelWithCooldown(model: ReviewModel, options: WrapCooldownO
           onCooldownSkip?.({ key, code: active.code, remainingMs: active.remainingMs });
           throw new LlmFailure({
             code: active.code,
-            provider: providerFromLabel(model.label),
+            provider,
             retryAfterMs: active.remainingMs,
             message: `Provider ${model.label} is in cooldown for ${Math.ceil(active.remainingMs / 1000)}s after ${active.code}`,
           });
         }
+      }
+
+      if (callTimeoutMs !== undefined && callTimeoutMs > 0) {
+        return runWithTimeoutTracking(model, request, key, options, callTimeoutMs);
       }
 
       try {

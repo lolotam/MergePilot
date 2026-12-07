@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { LlmFailure, type ReviewModel, type ReviewModelRequest } from '@mergepilot/engine';
+import { LlmFailure, withCallTimeout, type ReviewModel, type ReviewModelRequest } from '@mergepilot/engine';
 import {
   DEFAULT_QUOTA_COOLDOWN_MS,
   DEFAULT_TIMEOUT_COOLDOWN_MS,
@@ -163,5 +163,69 @@ describe('wrapModelWithCooldown', () => {
     await expect(forced.generate(REQUEST)).resolves.toMatchObject({ text: 'forced ok' });
     expect(primaryCalls).toHaveBeenCalledTimes(2);
     expect(tracker.check({ workspaceId: 'ws-1', label: 'openai:gpt-5', authMethod: 'subscription' })).toBeNull();
+  });
+
+  it('records TIMEOUT cooldown after 3 outer withCallTimeout expirations for both aborting and hanging adapters', async () => {
+    const tracker = new ProviderCooldownTracker();
+    let mode: 'abort-on-signal' | 'ignore-signal' = 'abort-on-signal';
+    const adapterCalls = vi.fn<ReviewModel['generate']>().mockImplementation(
+      (req) =>
+        new Promise((_resolve, reject) => {
+          if (mode === 'abort-on-signal') {
+            req.signal?.addEventListener(
+              'abort',
+              () => reject(new LlmFailure({ code: 'ABORTED', provider: 'openai', message: 'aborted' })),
+              { once: true },
+            );
+          }
+        }),
+    );
+
+    const baseModel = stubModel('openai:gpt-5', { authMethod: 'subscription', generate: adapterCalls });
+    const cooled = wrapModelWithCooldown(baseModel, { tracker, workspaceId: 'ws-timeout', callTimeoutMs: 30 });
+    const timed = withCallTimeout(cooled, 30);
+
+    await expect(timed.generate(REQUEST)).rejects.toMatchObject({ code: 'TIMEOUT' });
+    mode = 'ignore-signal';
+    await expect(timed.generate(REQUEST)).rejects.toMatchObject({ code: 'TIMEOUT' });
+    await expect(timed.generate(REQUEST)).rejects.toMatchObject({ code: 'TIMEOUT' });
+
+    const key = { workspaceId: 'ws-timeout', label: 'openai:gpt-5', authMethod: 'subscription' as const };
+    expect(tracker.check(key)).toMatchObject({ code: 'TIMEOUT', remainingMs: expect.any(Number) });
+
+    // Fourth call short-circuits immediately without invoking the underlying adapter.
+    await expect(timed.generate(REQUEST)).rejects.toMatchObject({ code: 'TIMEOUT', provider: 'openai' });
+    expect(adapterCalls).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not record TIMEOUT cooldown when the caller aborts early before callTimeoutMs', async () => {
+    const tracker = new ProviderCooldownTracker();
+    const adapterCalls = vi.fn<ReviewModel['generate']>().mockImplementation(
+      (req) =>
+        new Promise((_resolve, reject) => {
+          req.signal?.addEventListener(
+            'abort',
+            () => reject(new LlmFailure({ code: 'ABORTED', provider: 'openai', message: 'aborted' })),
+            { once: true },
+          );
+        }),
+    );
+
+    for (let i = 0; i < 3; i += 1) {
+      const caller = new AbortController();
+      const baseModel = stubModel('openai:gpt-5', { generate: adapterCalls });
+      const cooled = wrapModelWithCooldown(baseModel, {
+        tracker,
+        workspaceId: 'ws-cancel',
+        callTimeoutMs: 80,
+        callerSignal: caller.signal,
+      });
+      const timed = withCallTimeout(cooled, 80);
+      setTimeout(() => caller.abort(), 5);
+      await expect(timed.generate({ ...REQUEST, signal: caller.signal })).rejects.toMatchObject({ code: 'ABORTED' });
+    }
+
+    expect(adapterCalls).toHaveBeenCalledTimes(3);
+    expect(tracker.check({ workspaceId: 'ws-cancel', label: 'openai:gpt-5' })).toBeNull();
   });
 });
