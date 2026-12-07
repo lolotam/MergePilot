@@ -17,10 +17,12 @@ import {
   useInstallationsQuery,
   useKeysQuery,
   useSettingsQuery,
+  useBotsQuery,
 } from '../api/hooks.js';
 import { useI18n } from '../i18n/context.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { ApiEquivalentCard } from './ApiEquivalentCard.js';
+import { OverviewStatusBanner } from './OverviewStatusBanner.js';
 
 export function OverviewPage() {
   const { workspaceId = '' } = useParams();
@@ -31,6 +33,7 @@ export function OverviewPage() {
   const { data: installationsData, isLoading: instLoading } = useInstallationsQuery(workspaceId);
   const { data: keysData, isLoading: keysLoading } = useKeysQuery(workspaceId);
   const { data: settingsData, isLoading: settingsLoading } = useSettingsQuery(workspaceId);
+  const botsData = (useBotsQuery(workspaceId) as ReturnType<typeof useBotsQuery> | undefined)?.data;
 
   const hasInstallations = (installationsData?.installations?.length ?? 0) > 0;
   const hasKeys = (keysData?.keys?.length ?? 0) > 0;
@@ -50,6 +53,13 @@ export function OverviewPage() {
       <PageHeader
         title={t('overviewTitle')}
         subtitle={t('onboardingDesc')}
+      />
+
+      <OverviewStatusBanner
+        workspaceId={workspaceId}
+        settings={settingsData?.settings}
+        bots={botsData?.bots}
+        runs={runsData?.runs}
       />
 
       {/* Onboarding Checklist Banner */}

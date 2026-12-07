@@ -277,3 +277,5 @@ export function useDeleteWorkspaceMutation(workspaceId: string) {
     },
   });
 }
+
+export { useBotsQuery } from './bots.js';

@@ -29,6 +29,7 @@ import type { BotRun, PanelContext } from './panel-types.js';
 import { reviewUsesSubscriptionAdmission } from './dual-method-review.js';
 import { failBotRun, WORKSPACE_DELETED } from './review-bot.js';
 import { guardWritesForWorkspace } from './workspace-guard.js';
+import { ProviderCooldownTracker } from './provider-cooldown.js';
 import type { ProcessReviewDeps, ProcessReviewResult } from './types.js';
 
 /** Run detail when another job already holds an active run for this head (and bot). */
@@ -138,7 +139,10 @@ export async function processReviewJob(
     );
   }
 
-  const base = { job, deps, logger, workspaceId };
+  const resolvedDeps: ProcessReviewDeps = deps.providerCooldown
+    ? deps
+    : { ...deps, providerCooldown: new ProviderCooldownTracker() };
+  const base = { job, deps: resolvedDeps, logger, workspaceId };
   let started: StartedRuns;
   try {
     started = await startBotRuns(base, bots);

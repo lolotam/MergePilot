@@ -56,6 +56,8 @@ export interface ProcessReviewDeps {
   baseUrl?: string | undefined;
   /** Monthly-budget admission shared by the jobs of this worker (test seam; default: the process's). */
   budgetAdmission?: import('./budget-admission.js').BudgetAdmission | undefined;
+  /** Provider cooldown tracker shared across jobs of one worker process. */
+  providerCooldown?: import('./provider-cooldown.js').ProviderCooldownTracker | undefined;
 }
 
 export interface ProcessReviewResult {

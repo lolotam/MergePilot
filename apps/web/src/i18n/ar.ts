@@ -399,6 +399,14 @@ export const ar = {
   installSuccessDesc: 'أصبح التطبيق متصلًا بمساحة العمل، وسيبدأ تلقائيًا بمراجعة طلبات السحب المؤهلة.',
   goToWorkspaceDashboard: 'الانتقال إلى لوحة التحكم',
   missingInstallId: 'رقم التركيب غير موجود في الرابط.',
+  overviewPausedTitle: 'المراجعات التلقائية متوقفة مؤقتًا',
+  overviewPausedDesc: 'جميع بوتات المراجعة متوقفة حاليًا من إعدادات مساحة العمل.',
+  overviewQuotaTitle: 'تم الوصول إلى حد الحصة أو معدل الطلبات للمزوّد',
+  overviewQuotaDesc: 'فشلت مراجعة حديثة بسبب نفاد الحصة أو حد الطلبات لدى المزوّد ({provider}). تحقّق من المفاتيح أو النماذج الاحتياطية.',
+  overviewFailedStreakTitle: 'تم رصد فشل متكرر في المراجعات الأخيرة',
+  overviewFailedStreakDesc: 'فشلت آخر {count} مراجعات مكتملة على التوالي. راجع تفاصيل التشغيل لمعالجة السبب.',
+  overviewOpenSettings: 'فتح الإعدادات',
+  overviewOpenRuns: 'عرض المراجعات',
 
 };
 

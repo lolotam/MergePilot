@@ -18,6 +18,7 @@ import { CursorWrites, loadRosters, rosterSecrets, rotationHandler, type KeyRota
 import { addRedactionCredentials } from './redaction-credentials.js';
 import { recordOf, type RecordPricing } from './run-record.js';
 import { WorkspaceCredentialStore } from './workspace-credential-store.js';
+import { wrapModelWithCooldown } from './provider-cooldown.js';
 import type { ProcessReviewResult } from './types.js';
 import { apiEquivalentPrice } from './api-equivalent.js';
 import { admittedSubscription, apiPricedConfig, dualMethodsForProviders, withinAdmission } from './dual-method-review.js';
@@ -151,6 +152,20 @@ export async function runBot(ctx: PanelContext, br: BotRun, consensus?: BotFiles
         ...(customBaseUrl
           ? { customBaseUrl, customFetch: deps.customFetch ?? createSafeFetch({ lookup: deps.ssrfLookup, ...REVIEW_FETCH_LIMITS }) }
           : {}),
+      });
+    }
+    if (deps.providerCooldown) {
+      model = wrapModelWithCooldown(model, {
+        tracker: deps.providerCooldown,
+        workspaceId,
+        force: job.force,
+        onCooldownSkip: ({ key, code, remainingMs }) => {
+          deps.log?.(`Skipping ${key.label} during ${code} cooldown (${Math.ceil(remainingMs / 1000)}s left)`);
+          logger.info(
+            { event: 'provider.cooldown_skip', workspaceId, jobId: job.deliveryId, label: key.label, authMethod: key.authMethod, code, remainingMs },
+            `Skipping ${key.label} while ${code} cooldown is active`,
+          );
+        },
       });
     }
     const apiPrice = await apiEquivalentPrice(deps.store, settings, model, choice, configuredPricing).catch((error: unknown) => {
