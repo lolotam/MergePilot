@@ -179,7 +179,9 @@ export async function resolveFoldedAnchorsForComment(
     }
     compareCache.set(pubSha, compare);
   }
-  if (!compare) return [];
+  // `compareCommits` uses three-dot `base...head` (from merge-base to head): only linear `ahead`
+  // comparisons start their patches at `pubSha` (matching `incremental.ts`).
+  if (!compare || compare.status !== 'ahead') return [];
 
   const resolved: FoldedAnchor[] = [];
   for (const anchor of anchors) {

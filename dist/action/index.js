@@ -198883,7 +198883,7 @@ async function resolveFoldedAnchorsForComment(comment, anchors, params) {
     }
     compareCache.set(pubSha, compare);
   }
-  if (!compare)
+  if (!compare || compare.status !== "ahead")
     return [];
   const resolved = [];
   for (const anchor3 of anchors) {

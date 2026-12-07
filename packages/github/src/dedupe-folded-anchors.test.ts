@@ -232,4 +232,54 @@ describe('cross-commit folded anchor scoping and line remapping (#220)', () => {
     expect(res.kept).toEqual([folded]);
     expect(res.dropped).toEqual([]);
   });
+
+  it('scopes out folded anchors when compareCommits reports non-ahead status after a force-push (#224)', async () => {
+    const folded = makeFinding({ id: 'old-folded', path: 'src/target.ts', line: 50, title: 'SQL injection risk' });
+    const token = encodeFoldedAnchor({
+      fingerprint: computeFindingFingerprint(folded),
+      line: 50,
+      path: 'src/target.ts',
+      normalizedTitle: normalizeTitle(folded.title),
+    });
+
+    const client = {
+      listReviewCommentsPage: async () => [
+        {
+          id: 99,
+          path: 'src/entry.ts',
+          line: 10,
+          commit_id: 'sha-rewritten-old',
+          user: { login: PUBLISHER },
+          body: `### Primary\n\n<!-- mp:f=4444444444444444 -->\n\n<!-- mp:ff=${token} -->`,
+        },
+      ],
+      compareCommits: async () => ({
+        status: 'diverged' as const,
+        files: [
+          {
+            filename: 'src/target.ts',
+            status: 'modified',
+            additions: 20,
+            deletions: 0,
+            changes: 20,
+            patch: `@@ -5,0 +6,20 @@\n${Array.from({ length: 20 }, () => '+// shift from merge base').join('\n')}`,
+          },
+        ],
+      }),
+    } as unknown as GitHubClient;
+
+    // Applying merge-base patch (+20 -> line 70) onto line 50 would wrongly drop a fresh finding at 70 and keep 60.
+    const candidateAtShiftedLine = makeFinding({ id: 'fresh-70', path: 'src/target.ts', line: 70, title: 'SQL injection risk' });
+    const res = await deduplicateFindings(client, {
+      owner: 'o',
+      repo: 'r',
+      pull_number: 11,
+      headSha: 'sha-force-pushed-head',
+      publisherLogin: PUBLISHER,
+      findings: [candidateAtShiftedLine],
+    });
+
+    expect(res.kept).toEqual([candidateAtShiftedLine]);
+    expect(res.dropped).toEqual([]);
+  });
 });
