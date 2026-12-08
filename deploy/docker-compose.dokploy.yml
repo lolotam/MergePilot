@@ -7,12 +7,12 @@
 
 # The release is pinned here (x-image) so shipping or rolling back is one edit of this file,
 # independent of the secrets kept in Dokploy's Environment tab.
-x-image: &image ghcr.io/lolotam/mergepilot:4c32dee68dcc08d4626995d755054c9bc3971cbc
+x-image: &image ghcr.io/lolotam/mergepilot:8d3f7ce64bd6e42c8bffcd3701f8ee6e97b8d6e6@sha256:3ed9a1734f3cb2674af04ce3a84ad52a7cc56ee58cd309c7c2b4e409dc086601
 
 # The worker runs its own pin (x-worker-image) so a release can update the web first and the
 # worker in a second phase: recreating the worker waits for its drain, which must not keep the
 # site down (ADR-0025 amendment). Both pins name the same image until a release splits them.
-x-worker-image: &worker-image ghcr.io/lolotam/mergepilot:4c32dee68dcc08d4626995d755054c9bc3971cbc
+x-worker-image: &worker-image ghcr.io/lolotam/mergepilot:4b10d44389d41b6cd37ce6c1eabf992b15835885@sha256:99443bf3aa67dc0189a79f763039bb08fa4f43bd4379bee48e6aa979e982deb7
 
 x-app-env: &app-env
   NODE_ENV: production
