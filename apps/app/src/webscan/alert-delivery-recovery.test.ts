@@ -312,4 +312,61 @@ describe('durable alert recovery across timeouts, restarts, and deletions (Task 
       await db.close();
     }
   });
+
+  it('shares the 1-issue-per-scan creation budget between retry creation and new evaluation while allowing marker reconciliation', async () => {
+    const ctx = await setupDeliverySite({ hostname: 'budget.example' });
+    const { db, store, site, scan } = ctx;
+    try {
+      await seedDeliveryAdmin(db);
+      const twoFindings = [
+        { k: 'occ-r1', ik: 'issue-r1', sev: 'critical' as const },
+        { k: 'occ-r2', ik: 'issue-r2', sev: 'high' as const },
+      ].map(({ k, ik, sev }) => ({
+        state: 'outstanding' as const,
+        finding: {
+          ...occurrenceFinding({ occurrenceKey: k, issueKey: ik, evidenceHash: k, comparison: 'New', evidence: {} }),
+          severity: sev,
+        },
+      }));
+      await store.recordScanOutcome('worker', {
+        scanId: scan.id, siteId: site.id, status: 'completed', requests: 5, pages: 1, durationMs: 30,
+        findings: [], coverage: [], updates: twoFindings,
+      });
+
+      const api = happyApi();
+      const failBeforeCreate = vi.spyOn(api, 'createIssue').mockImplementationOnce(async () => {
+        throw new GitHubTargetApiError('timeout');
+      });
+      await runScheduled(ctx, scan.id, 'worker:fail1', api);
+      failBeforeCreate.mockRestore();
+      expect(api.issues).toHaveLength(0);
+
+      const s2 = await store.enqueueScheduledScan('worker:tick', { siteId: site.id, scheduledFor: new Date('2026-12-09T04:00:00.000Z') });
+      await runScheduled(ctx, s2.id, 'worker:retry-cap', api);
+      expect(api.issues).toHaveLength(1);
+      expect((await store.getSite(site.id))!.alertEpisodes.find((e) => e.issueKey === 'issue-r2')).toMatchObject({ issueRequested: false });
+
+      const s3 = await store.enqueueScheduledScan('worker:tick', { siteId: site.id, scheduledFor: new Date('2026-12-10T04:00:00.000Z') });
+      const failAfterWrite = vi.spyOn(api, 'createIssue').mockImplementationOnce(async (_inst, _o, _n, input) => {
+        api.issues.push({ number: 88, state: 'open', body: input.body });
+        throw new GitHubTargetApiError('timeout');
+      });
+      await runScheduled(ctx, s3.id, 'worker:timeout-after-write', api);
+      failAfterWrite.mockRestore();
+      expect(api.issues).toHaveLength(2);
+
+      const s4 = await store.enqueueScheduledScan('worker:tick', { siteId: site.id, scheduledFor: new Date('2026-12-11T04:00:00.000Z') });
+      await store.recordScanOutcome('worker', {
+        scanId: s4.id, siteId: site.id, status: 'completed', requests: 2, pages: 1, durationMs: 10, findings: [], coverage: [],
+        updates: [{
+          state: 'outstanding',
+          finding: { ...occurrenceFinding({ occurrenceKey: 'occ-r3', issueKey: 'issue-r3', evidenceHash: 'occ-r3', comparison: 'New', evidence: {} }), severity: 'high' },
+        }],
+      });
+      await runScheduled(ctx, s4.id, 'worker:reconcile-then-open', api);
+      expect(api.issues).toHaveLength(3);
+    } finally {
+      await db.close();
+    }
+  });
 });

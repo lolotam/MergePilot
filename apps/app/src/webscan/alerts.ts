@@ -185,18 +185,18 @@ function limitOpenIssues(
     entries.map((entry) => [entry.result.episode.episodeKey, entry.result]),
   );
   const requesting = entries.filter((entry) => opensIssue(entry.result));
-  if (requesting.length <= 1) {
+  const budget = Math.max(0, context.input.openIssueBudget ?? 1);
+  if (requesting.length <= budget) {
     return results;
   }
   const ordered = [...requesting].sort((left, right) =>
     compareAdmissionOrder(left.result.episode, right.result.episode),
   );
-  const winner = ordered[0];
-  if (winner === undefined) {
-    return results;
-  }
+  const winners = new Set(
+    ordered.slice(0, budget).map((entry) => entry.result.episode.episodeKey),
+  );
   for (const entry of requesting) {
-    if (entry.result.episode.episodeKey === winner.result.episode.episodeKey) {
+    if (winners.has(entry.result.episode.episodeKey)) {
       continue;
     }
     results.set(entry.result.episode.episodeKey, withholdOpenIssue(context, entry.result));

@@ -203,6 +203,7 @@ export async function deliverCompletedScanAlerts(
     occurrences,
     exceptions,
     issueStates,
+    openIssueBudget: Math.max(0, 1 - prep.createdIssues),
   });
 
   const episodeByKey = new Map(evaluation.episodes.map((item) => [item.episodeKey, item]));

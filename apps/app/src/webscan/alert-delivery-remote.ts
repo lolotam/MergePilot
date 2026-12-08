@@ -121,7 +121,13 @@ export async function deliverIssueRow(
   expectedRepo: WebScanRepositoryBinding,
   payloadOverride: WebScanAlertPayload | null,
   alertsByMarker: Map<string, WebScanAlert>,
-): Promise<{ status: 'delivered'; issue: GitHubTargetIssue } | { status: 'unknown' } | { status: 'refused'; reason: string }> {
+  options?: { allowCreate?: boolean },
+): Promise<
+  | { status: 'delivered'; issue: GitHubTargetIssue; created: boolean }
+  | { status: 'deferred' }
+  | { status: 'unknown' }
+  | { status: 'refused'; reason: string }
+> {
   if (row.repositoryId !== expectedRepo.repositoryId) {
     return { status: 'refused', reason: 'binding_changed' };
   }
@@ -151,7 +157,11 @@ export async function deliverIssueRow(
         },
         alertsByMarker,
       );
-      return { status: 'delivered', issue: existing };
+      return { status: 'delivered', issue: existing, created: false };
+    }
+
+    if (options?.allowCreate === false) {
+      return { status: 'deferred' };
     }
 
     const payload = payloadOverride ?? row.payload;
@@ -181,7 +191,7 @@ export async function deliverIssueRow(
       },
       alertsByMarker,
     );
-    return { status: 'delivered', issue: created };
+    return { status: 'delivered', issue: created, created: true };
   } catch (error) {
     if (!(error instanceof GitHubTargetApiError)) throw error;
     ctx.logger?.warn?.('Web scan alert issue delivery stayed unknown', {
