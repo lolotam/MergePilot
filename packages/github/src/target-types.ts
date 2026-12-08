@@ -6,6 +6,7 @@ export type GitHubTargetApiStatus =
   | 'forbidden'
   | 'server_error'
   | 'timeout'
+  | 'page_limit'
   | 'network';
 
 /** A failed GitHub call. It carries the class of the failure and nothing else. */

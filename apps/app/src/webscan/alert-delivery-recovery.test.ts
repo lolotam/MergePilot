@@ -8,8 +8,9 @@ import {
   seedDeliveryAdmin,
   setupDeliverySite,
 } from './alert-delivery.fixtures.js';
+import { deliveryMarker } from './alerts-payload.js';
 import { GitHubTargetApiError } from './github-target.js';
-import { happyApi } from './github-target.fixtures.js';
+import { aRepository, happyApi } from './github-target.fixtures.js';
 
 async function setupRecordedSite() {
   const ctx = await setupDeliverySite({ hostname: 'recover.example' });
@@ -42,9 +43,54 @@ async function setupRecordedSite() {
   return ctx;
 }
 
+type SetupCtx = Awaited<ReturnType<typeof setupRecordedSite>>;
+
+function runScheduled(ctx: SetupCtx, scanId: string, actor: string, api: ReturnType<typeof happyApi>) {
+  return deliverCompletedScanAlerts({
+    siteId: ctx.site.id,
+    scanId,
+    trigger: 'scheduled',
+    actor,
+    store: ctx.store,
+    workerStore: ctx.workerStore,
+    platformAdmins: [DELIVERY_ADMIN_EMAIL],
+    now: () => DELIVERY_NOW,
+    delivery: makeAlertDeliveryDeps(api),
+  });
+}
+
+function recordFixedOutcome(ctx: SetupCtx, scanId: string) {
+  return ctx.store.recordScanOutcome('worker', {
+    scanId,
+    siteId: ctx.site.id,
+    status: 'completed',
+    requests: 4,
+    pages: 1,
+    durationMs: 25,
+    findings: [],
+    coverage: [],
+    updates: [
+      {
+        state: 'fixed',
+        finding: {
+          ...occurrenceFinding({
+            occurrenceKey: 'occ-r1',
+            issueKey: 'issue-r1',
+            evidenceHash: 'hash-r1',
+            comparison: 'Fixed',
+            evidence: null,
+          }),
+          severity: 'high',
+        },
+      },
+    ],
+  });
+}
+
 describe('durable alert recovery across timeouts, restarts, and deletions (Task 10C / #197)', () => {
   it('reconciles timeout-after-remote-success by marker without creating a duplicate issue', async () => {
-    const { db, store, workerStore, site, scan } = await setupRecordedSite();
+    const ctx = await setupRecordedSite();
+    const { db, store, site, scan } = ctx;
     try {
       const api = happyApi();
       const timeoutSpy = vi.spyOn(api, 'createIssue').mockImplementationOnce(async (_inst, _o, _n, input) => {
@@ -52,17 +98,7 @@ describe('durable alert recovery across timeouts, restarts, and deletions (Task 
         throw new GitHubTargetApiError('timeout');
       });
 
-      const first = await deliverCompletedScanAlerts({
-        siteId: site.id,
-        scanId: scan.id,
-        trigger: 'scheduled',
-        actor: 'worker:crash1',
-        store,
-        workerStore,
-        platformAdmins: [DELIVERY_ADMIN_EMAIL],
-        now: () => DELIVERY_NOW,
-        delivery: makeAlertDeliveryDeps(api),
-      });
+      const first = await runScheduled(ctx, scan.id, 'worker:crash1', api);
       timeoutSpy.mockRestore();
 
       expect(first).toEqual({ outcome: 'completed', delivered: 0, unknown: 1 });
@@ -80,17 +116,7 @@ describe('durable alert recovery across timeouts, restarts, and deletions (Task 
         siteId: site.id,
         scheduledFor: new Date('2026-12-09T04:00:00.000Z'),
       });
-      const second = await deliverCompletedScanAlerts({
-        siteId: site.id,
-        scanId: s2.id,
-        trigger: 'scheduled',
-        actor: 'worker:recover1',
-        store,
-        workerStore,
-        platformAdmins: [DELIVERY_ADMIN_EMAIL],
-        now: () => DELIVERY_NOW,
-        delivery: makeAlertDeliveryDeps(api),
-      });
+      const second = await runScheduled(ctx, s2.id, 'worker:recover1', api);
 
       expect(second).toEqual({ outcome: 'completed', delivered: 0, unknown: 0 });
       expect(api.issues).toHaveLength(1);
@@ -106,20 +132,11 @@ describe('durable alert recovery across timeouts, restarts, and deletions (Task 
   });
 
   it('replaces a confirmed deleted (404/410) issue once using the same deterministic marker and recovers pending comments', async () => {
-    const { db, store, workerStore, site, scan } = await setupRecordedSite();
+    const ctx = await setupRecordedSite();
+    const { db, store, site, scan } = ctx;
     try {
       const api = happyApi();
-      await deliverCompletedScanAlerts({
-        siteId: site.id,
-        scanId: scan.id,
-        trigger: 'scheduled',
-        actor: 'worker:init',
-        store,
-        workerStore,
-        platformAdmins: [DELIVERY_ADMIN_EMAIL],
-        now: () => DELIVERY_NOW,
-        delivery: makeAlertDeliveryDeps(api),
-      });
+      await runScheduled(ctx, scan.id, 'worker:init', api);
       const firstMarker = (await store.listAlerts(site.id))[0]!.deliveryMarker;
       expect(api.issues).toHaveLength(1);
 
@@ -128,17 +145,7 @@ describe('durable alert recovery across timeouts, restarts, and deletions (Task 
         siteId: site.id,
         scheduledFor: new Date('2026-12-09T04:00:00.000Z'),
       });
-      await deliverCompletedScanAlerts({
-        siteId: site.id,
-        scanId: s2.id,
-        trigger: 'scheduled',
-        actor: 'worker:replace',
-        store,
-        workerStore,
-        platformAdmins: [DELIVERY_ADMIN_EMAIL],
-        now: () => DELIVERY_NOW,
-        delivery: makeAlertDeliveryDeps(api),
-      });
+      await runScheduled(ctx, s2.id, 'worker:replace', api);
 
       expect(api.issues).toHaveLength(1);
       expect(api.issues[0]!.number).toBe(2);
@@ -153,31 +160,7 @@ describe('durable alert recovery across timeouts, restarts, and deletions (Task 
         siteId: site.id,
         scheduledFor: new Date('2026-12-10T04:00:00.000Z'),
       });
-      await store.recordScanOutcome('worker', {
-        scanId: s3.id,
-        siteId: site.id,
-        status: 'completed',
-        requests: 4,
-        pages: 1,
-        durationMs: 25,
-        findings: [],
-        coverage: [],
-        updates: [
-          {
-            state: 'fixed',
-            finding: {
-              ...occurrenceFinding({
-                occurrenceKey: 'occ-r1',
-                issueKey: 'issue-r1',
-                evidenceHash: 'hash-r1',
-                comparison: 'Fixed',
-                evidence: null,
-              }),
-              severity: 'high',
-            },
-          },
-        ],
-      });
+      await recordFixedOutcome(ctx, s3.id);
       const commentTimeoutSpy = vi
         .spyOn(api, 'createIssueComment')
         .mockImplementationOnce(async (_inst, _o, _n, num, body) => {
@@ -187,38 +170,144 @@ describe('durable alert recovery across timeouts, restarts, and deletions (Task 
           throw new GitHubTargetApiError('timeout');
         });
 
-      await deliverCompletedScanAlerts({
-        siteId: site.id,
-        scanId: s3.id,
-        trigger: 'scheduled',
-        actor: 'worker:fix1',
-        store,
-        workerStore,
-        platformAdmins: [DELIVERY_ADMIN_EMAIL],
-        now: () => DELIVERY_NOW,
-        delivery: makeAlertDeliveryDeps(api),
-      });
+      await runScheduled(ctx, s3.id, 'worker:fix1', api);
       commentTimeoutSpy.mockRestore();
 
       const s4 = await store.enqueueScheduledScan('worker:tick', {
         siteId: site.id,
         scheduledFor: new Date('2026-12-11T04:00:00.000Z'),
       });
-      await deliverCompletedScanAlerts({
-        siteId: site.id,
-        scanId: s4.id,
-        trigger: 'scheduled',
-        actor: 'worker:fix-recover',
-        store,
-        workerStore,
-        platformAdmins: [DELIVERY_ADMIN_EMAIL],
-        now: () => DELIVERY_NOW,
-        delivery: makeAlertDeliveryDeps(api),
-      });
+      await runScheduled(ctx, s4.id, 'worker:fix-recover', api);
 
       expect(api.comments.get(2)).toHaveLength(1);
       const commentRow = (await store.listAlerts(site.id)).find((a) => a.actionKind === 'fixed-comment');
       expect(commentRow).toMatchObject({ deliveryState: 'sent', issueNumber: 2 });
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('isolates alert rows and episode issue pointers when a site rebinds to another repository', async () => {
+    const ctx = await setupRecordedSite();
+    const { db, store, site, scan } = ctx;
+    try {
+      const apiA = happyApi();
+      const first = await runScheduled(ctx, scan.id, 'worker:repo-a', apiA);
+      expect(first).toEqual({ outcome: 'completed', delivered: 1, unknown: 0 });
+      expect(apiA.issues).toHaveLength(1);
+      const repoAEpisodes = (await store.getSite(site.id))!.alertEpisodes;
+      const episode = repoAEpisodes[0]!;
+
+      await store.upsertAlert({
+        siteId: site.id,
+        issueKey: 'issue-legacy',
+        episodeKey: 'ep-legacy',
+        repositoryId: 7,
+        installationId: 101,
+        githubAccountId: 401,
+        issueNumber: 1,
+        actionKind: 'fixed-comment',
+        payload: { body: 'stale fixed comment from repo A' },
+        deliveryMarker: `${deliveryMarker(episode, 'fixed-comment')}-stale`,
+        deliveryState: 'pending',
+        issueState: 'open',
+        occurrenceKeys: [],
+      });
+
+      const repoB = aRepository({ id: 9002, owner: 'acme', name: 'demo-b' });
+      await store.updateSite(site.ownerUserId, site.id, {
+        repository: {
+          owner: repoB.owner,
+          name: repoB.name,
+          repositoryId: repoB.id,
+          installationId: 101,
+          githubAccountId: repoB.ownerAccountId,
+        },
+      });
+      expect((await store.getSite(site.id))!.alertEpisodes[0]).toMatchObject({
+        episodeKey: episode.episodeKey,
+        issueState: 'none',
+        issueRequested: false,
+      });
+
+      // Also verify runtime isolation when legacy/stale alertEpisodes still carry repo A issueState.
+      await store.setSiteAlertEpisodes('legacy-test', site.id, repoAEpisodes);
+
+      const apiB = happyApi();
+      apiB.repository = repoB;
+      apiB.visible = [repoB];
+      apiB.issues = [{ number: 1, state: 'open', body: 'Unrelated repo B issue' }];
+      apiB.nextIssueNumber = 2;
+
+      const s2 = await store.enqueueScheduledScan('worker:tick', {
+        siteId: site.id,
+        scheduledFor: new Date('2026-12-09T04:00:00.000Z'),
+      });
+      const second = await runScheduled(ctx, s2.id, 'worker:repo-b', apiB);
+
+      expect(second).toEqual({ outcome: 'completed', delivered: 1, unknown: 0 });
+      expect(apiB.comments.get(1)).toBeUndefined();
+      expect(apiB.issues).toHaveLength(2);
+      expect(apiB.issues[1]!.number).toBe(2);
+      const alertRows = await store.listAlerts(site.id);
+      const migratedRow = alertRows.find((row) => row.episodeKey === episode.episodeKey);
+      expect(migratedRow).toMatchObject({
+        repositoryId: 9002,
+        deliveryState: 'sent',
+        issueState: 'open',
+        issueNumber: 2,
+      });
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('keeps delivery unknown instead of duplicating issues or comments when marker search hits page_limit', async () => {
+    const ctx = await setupRecordedSite();
+    const { db, store, site, scan } = ctx;
+    try {
+      const api = happyApi();
+      const issueTimeoutSpy = vi.spyOn(api, 'createIssue').mockImplementationOnce(async () => {
+        throw new GitHubTargetApiError('timeout');
+      });
+      await runScheduled(ctx, scan.id, 'worker:t1', api);
+      issueTimeoutSpy.mockRestore();
+
+      api.failures.findIssueByMarker = 'page_limit';
+      const s2 = await store.enqueueScheduledScan('worker:tick', {
+        siteId: site.id,
+        scheduledFor: new Date('2026-12-09T04:00:00.000Z'),
+      });
+      const retryIssue = await runScheduled(ctx, s2.id, 'worker:p1', api);
+
+      expect(retryIssue).toEqual({ outcome: 'completed', delivered: 0, unknown: 0 });
+      expect(api.issues).toHaveLength(0);
+      expect((await store.listAlerts(site.id))[0]).toMatchObject({
+        deliveryState: 'unknown',
+        issueState: 'unknown',
+      });
+      expect((await store.getSite(site.id))!.alertEpisodes[0]).toMatchObject({ issueState: 'unknown' });
+
+      delete api.failures.findIssueByMarker;
+      const s3 = await store.enqueueScheduledScan('worker:tick', {
+        siteId: site.id,
+        scheduledFor: new Date('2026-12-10T04:00:00.000Z'),
+      });
+      await runScheduled(ctx, s3.id, 'worker:create', api);
+      expect(api.issues).toHaveLength(1);
+
+      const s4 = await store.enqueueScheduledScan('worker:tick', {
+        siteId: site.id,
+        scheduledFor: new Date('2026-12-11T04:00:00.000Z'),
+      });
+      await recordFixedOutcome(ctx, s4.id);
+
+      api.failures.findIssueCommentByMarker = 'page_limit';
+      await runScheduled(ctx, s4.id, 'worker:comment-limit', api);
+
+      expect(api.comments.get(1)).toBeUndefined();
+      const commentRow = (await store.listAlerts(site.id)).find((a) => a.actionKind === 'fixed-comment');
+      expect(commentRow).toMatchObject({ deliveryState: 'unknown', issueState: 'unknown' });
     } finally {
       await db.close();
     }

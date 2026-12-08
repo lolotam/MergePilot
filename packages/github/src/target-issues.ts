@@ -120,6 +120,9 @@ export function createGitHubTargetIssueMethods(transport: GitHubTargetIssueTrans
         }
         nextUrl = result.nextUrl;
       }
+      if (nextUrl !== null) {
+        throw new GitHubTargetApiError('page_limit');
+      }
       return null;
     },
 
@@ -151,6 +154,9 @@ export function createGitHubTargetIssueMethods(transport: GitHubTargetIssueTrans
           if (matchesMarker(comment.body, marker)) return comment;
         }
         nextUrl = result.nextUrl;
+      }
+      if (nextUrl !== null) {
+        throw new GitHubTargetApiError('page_limit');
       }
       return null;
     },

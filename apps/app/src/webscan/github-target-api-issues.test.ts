@@ -159,4 +159,47 @@ describe('the GitHub alert issue and comment boundary', () => {
       { body: 'comment body' },
     ]);
   });
+
+  it('rejects with page_limit when pagination hits the 10-page cap with remaining next links', async () => {
+    const pagedFetch = (hasFinalNext: boolean) =>
+      vi.fn(async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === INSTALLATION_TOKEN_URL) return jsonReply({ token: INSTALLATION_TOKEN });
+        const parsed = new URL(url);
+        const page = Number(parsed.searchParams.get('page') ?? '1');
+        const kind = parsed.pathname.endsWith('/comments') ? 'comments' : 'issues';
+        const hasMore = page < 10 || (page === 10 && hasFinalNext);
+        const nextUrl =
+          kind === 'issues'
+            ? `https://api.github.com/repos/acme/priv/issues?state=all&page=${page + 1}`
+            : `https://api.github.com/repos/acme/priv/issues/12/comments?page=${page + 1}`;
+        return jsonReply(
+          kind === 'issues'
+            ? [{ number: page, state: 'open', body: 'unrelated' }]
+            : [{ id: page, body: 'unrelated' }],
+          200,
+          hasMore ? { Link: `<${nextUrl}>; rel="next"` } : {},
+        );
+      });
+
+    const boundedApi = createGitHubTargetApi({
+      appId: '12345',
+      privateKey,
+      fetchFn: pagedFetch(false) as unknown as typeof fetch,
+    });
+    await expect(boundedApi.findIssueByMarker(101, 'acme', 'priv', MARKER)).resolves.toBeNull();
+    await expect(boundedApi.findIssueCommentByMarker(101, 'acme', 'priv', 12, MARKER)).resolves.toBeNull();
+
+    const truncatedApi = createGitHubTargetApi({
+      appId: '12345',
+      privateKey,
+      fetchFn: pagedFetch(true) as unknown as typeof fetch,
+    });
+    await expect(truncatedApi.findIssueByMarker(101, 'acme', 'priv', MARKER)).rejects.toMatchObject({
+      status: 'page_limit',
+    });
+    await expect(truncatedApi.findIssueCommentByMarker(101, 'acme', 'priv', 12, MARKER)).rejects.toMatchObject({
+      status: 'page_limit',
+    });
+  });
 });

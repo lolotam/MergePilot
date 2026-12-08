@@ -2,24 +2,27 @@ import { createGitHubTargetApi, isSignablePrivateKey } from '@mergepilot/github'
 import {
   deliverCommentRow,
   deliverIssueRow,
-  observeEpisodeIssueState,
   verifyAlertWriteAccess,
   type AlertDeliveryBoundary,
   type AlertRuntimeContext,
 } from './alert-delivery-remote.js';
 import {
-  deliveryMarker,
+  mapByMarker,
+  reconcileAndObserve,
+  scopeSiteAndAlertsToRepository,
+} from './alert-delivery-reconcile.js';
+import {
   renderExceptionCommentBody,
   renderFixedCommentBody,
   renderIssueBody,
   renderIssueTitle,
 } from './alerts-payload.js';
-import type { AlertAction, AlertIssueObservation, AlertIssueState } from './alerts-types.js';
+import type { AlertAction, AlertIssueObservation } from './alerts-types.js';
 import { AlertEpisodeOverflowError, assertLosslessAlertEpisodes, evaluateAlertEpisodes } from './alerts.js';
 import { createGitHubTargetVerifier } from './github-target-verify.js';
 import type { GitHubTokenReader } from './github-target.js';
 import type { ReserveWebScanAlertEvaluationInput, UpsertWebScanAlertInput, WebScanStore } from './store.js';
-import type { WebScanAlert, WebScanAlertActionKind, WebScanAlertEpisode, WebScanAlertPayload, WebScanSite } from './types.js';
+import type { WebScanAlertActionKind, WebScanAlertPayload } from './types.js';
 import type { WebScanWorkerStore } from './worker-store.js';
 import type { WebScanWorkerLogger } from './worker.js';
 
@@ -87,93 +90,6 @@ function payloadForAction(action: AlertAction): {
     case 'mark-unknown':
       return null;
   }
-}
-
-function needsIssueLookup(episode: WebScanAlertEpisode): boolean {
-  return (
-    episode.issueRequested === true ||
-    episode.issueState === undefined ||
-    episode.issueState !== 'none'
-  );
-}
-
-function mapByMarker(alerts: readonly WebScanAlert[]): Map<string, WebScanAlert> {
-  return new Map(alerts.map((row) => [row.deliveryMarker, row]));
-}
-
-function resolveEpisodeIssueNumber(
-  episode: WebScanAlertEpisode,
-  alertsByMarker: Map<string, WebScanAlert>,
-  alerts: readonly WebScanAlert[],
-): number | null {
-  const byMarker = alertsByMarker.get(deliveryMarker(episode, 'issue'))?.issueNumber;
-  if (byMarker !== undefined && byMarker !== null) return byMarker;
-  const legacy = alerts.find(
-    (row) => row.episodeKey === episode.episodeKey && (row.actionKind === 'open-issue' || row.actionKind === null),
-  );
-  return legacy?.issueNumber ?? null;
-}
-
-/** Retries unfinished reservations and observes current GitHub issue state prior to evaluation. */
-async function reconcileAndObserve(
-  ctx: AlertRuntimeContext,
-  site: WebScanSite,
-  alerts: WebScanAlert[],
-): Promise<
-  | { ok: true; observed: Map<string, AlertIssueState>; failedIssueMarkers: Set<string>; alertsByMarker: Map<string, WebScanAlert> }
-  | { ok: false; reason: string }
-> {
-  const expectedRepo = site.repository!;
-  const alertsByMarker = mapByMarker(alerts);
-  const observed = new Map<string, AlertIssueState>();
-  const failedIssueMarkers = new Set<string>();
-
-  for (const episode of site.alertEpisodes) {
-    const issueMarker = deliveryMarker(episode, 'issue');
-    const row = alertsByMarker.get(issueMarker);
-    if (
-      row !== undefined &&
-      row.issueNumber === null &&
-      (row.actionKind === 'open-issue' || row.actionKind === null) &&
-      (row.deliveryState === 'pending' || row.deliveryState === 'unknown')
-    ) {
-      const retry = await deliverIssueRow(ctx, row, site.ownerUserId, expectedRepo, row.payload, alertsByMarker);
-      if (retry.status === 'refused') return { ok: false, reason: retry.reason };
-      if (retry.status === 'delivered') observed.set(episode.episodeKey, retry.issue.state);
-      else {
-        failedIssueMarkers.add(issueMarker);
-        observed.set(episode.episodeKey, 'unknown');
-      }
-      continue;
-    }
-
-    if (needsIssueLookup(episode)) {
-      const state = await observeEpisodeIssueState(ctx, expectedRepo, episode, alertsByMarker);
-      observed.set(episode.episodeKey, state);
-      if (state === 'unknown') failedIssueMarkers.add(issueMarker);
-    }
-  }
-
-  for (const row of alerts) {
-    if (row.deliveryState !== 'pending' && row.deliveryState !== 'unknown') continue;
-    if (row.actionKind !== 'fixed-comment' && row.actionKind !== 'resolved-by-exception-comment') continue;
-    const ep = site.alertEpisodes.find((item) => item.episodeKey === row.episodeKey);
-    const issueNumber =
-      row.issueNumber ?? (ep === undefined ? null : resolveEpisodeIssueNumber(ep, alertsByMarker, alerts));
-    if (issueNumber === null) continue;
-    const retry = await deliverCommentRow(
-      ctx,
-      row,
-      issueNumber,
-      site.ownerUserId,
-      expectedRepo,
-      row.payload,
-      alertsByMarker,
-    );
-    if (retry.status === 'refused') return { ok: false, reason: retry.reason };
-  }
-
-  return { ok: true, observed, failedIssueMarkers, alertsByMarker };
 }
 
 async function recordRefused(
@@ -266,7 +182,8 @@ export async function deliverCompletedScanAlerts(
   if (!preAuth.ok) return recordRefused(input, site.id, preAuth.reason);
 
   const existingAlerts = await input.store.listAlerts(site.id);
-  const prep = await reconcileAndObserve(ctx, preAuth.site, existingAlerts);
+  const scoped = scopeSiteAndAlertsToRepository(preAuth.site, existingAlerts);
+  const prep = await reconcileAndObserve(ctx, scoped.site, scoped.repoAlerts);
   if (!prep.ok) return recordRefused(input, site.id, prep.reason);
 
   const issueStates: AlertIssueObservation[] = [...prep.observed.entries()].map(
@@ -282,7 +199,7 @@ export async function deliverCompletedScanAlerts(
       alertMinSeverity: settings.alertMinSeverity,
       alertMinValidation: settings.alertMinValidation,
     },
-    episodes: preAuth.site.alertEpisodes,
+    episodes: scoped.site.alertEpisodes,
     occurrences,
     exceptions,
     issueStates,
@@ -300,7 +217,9 @@ export async function deliverCompletedScanAlerts(
     }
     const ep = episodeByKey.get(action.episodeKey);
     const issueRow = prep.alertsByMarker.get(action.issueMarker);
-    const isReplacement = action.kind === 'open-issue' && prep.observed.get(action.episodeKey) === 'missing';
+    const isReplacement =
+      (action.kind === 'open-issue' && prep.observed.get(action.episodeKey) === 'missing') ||
+      (scoped.staleMarkers.has(action.deliveryMarker) && !prep.alertsByMarker.has(action.deliveryMarker));
     reservations.push({
       siteId: site.id,
       issueKey: ep?.issueKey ?? action.episodeKey,
@@ -315,6 +234,7 @@ export async function deliverCompletedScanAlerts(
       deliveryState: 'pending',
       issueState: action.kind === 'open-issue' ? 'unknown' : (issueRow?.issueState ?? 'open'),
       occurrenceKeys: ep?.occurrenceKeys ?? [],
+      lastDeliveredAt: null,
       ...(isReplacement ? { allowReplacement: true } : {}),
     });
   }
@@ -392,16 +312,7 @@ export async function deliverCompletedScanAlerts(
       built.payload,
       prep.alertsByMarker,
     );
-    if (res.status === 'refused') {
-      await input.workerStore.appendAuditSummary({
-        actor: input.actor,
-        action: 'alert.refused',
-        targetType: 'site',
-        targetId: site.id,
-        after: { scanId: input.scanId, reason: res.reason },
-      });
-      return { outcome: 'refused', reason: res.reason };
-    }
+    if (res.status === 'refused') return recordRefused(input, site.id, res.reason);
     if (res.status === 'delivered') delivered += 1;
     else unknown += 1;
   }

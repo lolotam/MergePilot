@@ -3,6 +3,7 @@ import { eq, isNull, sql } from 'drizzle-orm';
 import type { AppDb } from '../db/pg-store.js';
 import { webScanSites } from '../db/schema.js';
 import { WEBSCAN_IDENTITY_PURPOSE, type ScopedSecretVault } from '../vault/scoped-secrets.js';
+import { assertLosslessAlertEpisodes } from './alerts.js';
 import { appendAudit } from './pg-audit.js';
 import { canonicalize, stopQueuedScansForSite } from './pg-scans.js';
 import {
@@ -20,7 +21,7 @@ import {
   type CreateWebScanSiteInput,
   type UpdateWebScanSiteInput,
 } from './store.js';
-import type { WebScanSite } from './types.js';
+import type { WebScanAlertEpisode, WebScanSite } from './types.js';
 
 /**
  * The sites of the scanner (ADR-0052 section 6).
@@ -249,6 +250,9 @@ export async function updateSite(
     const scopeChanged =
       input.scope !== undefined && !sameValue(input.scope, current.overrides);
     const scheduleChanged = schedule !== undefined && !sameValue(schedule, current.schedule);
+    const nextRepositoryId =
+      input.repository === undefined ? current.repositoryId : (input.repository?.repositoryId ?? null);
+    const repositoryChanged = nextRepositoryId !== current.repositoryId;
     const needsFreshAuthorization = input.authorizedBy !== undefined;
 
     // The queued scans of the old scope are stopped before the new scope is written,
@@ -277,6 +281,9 @@ export async function updateSite(
         // slot of the new rule, so neither a longer old rule delays the new one nor a stale past
         // slot of a disabled rule fires a catch-up scan the moment it is switched on again.
         nextRunAt: scheduleChanged ? null : current.nextRunAt,
+        ...(repositoryChanged && current.repositoryId !== null
+          ? { alertEpisodes: detachRepositoryDeliveryFromEpisodes(current.alertEpisodes ?? []) }
+          : {}),
         repositoryOwner:
           input.repository === undefined ? current.repositoryOwner : (input.repository?.owner ?? null),
         repositoryName:
@@ -329,6 +336,32 @@ export async function updateSite(
 
     return toWebScanSite(row);
   });
+}
+
+/** Detaches old GitHub issue delivery state from episodes after a repository rebind. */
+function detachEpisodeRepository(episode: WebScanAlertEpisode): WebScanAlertEpisode {
+  const detached: WebScanAlertEpisode = {
+    ...episode,
+    state: 'open',
+    ...(episode.issueState !== undefined || episode.issueRequested !== undefined
+      ? { issueState: 'none' as const, issueRequested: false }
+      : {}),
+  };
+  if (episode.resolved !== true) {
+    delete detached.outcome;
+  }
+  return detached;
+}
+
+function detachRepositoryDeliveryFromEpisodes(
+  episodes: WebScanAlertEpisode[],
+): WebScanAlertEpisode[] {
+  try {
+    assertLosslessAlertEpisodes(episodes);
+  } catch {
+    return episodes;
+  }
+  return episodes.map(detachEpisodeRepository);
 }
 
 /** Whether two values are the same, compared by their canonical JSON text. */

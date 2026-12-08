@@ -122,6 +122,9 @@ export async function deliverIssueRow(
   payloadOverride: WebScanAlertPayload | null,
   alertsByMarker: Map<string, WebScanAlert>,
 ): Promise<{ status: 'delivered'; issue: GitHubTargetIssue } | { status: 'unknown' } | { status: 'refused'; reason: string }> {
+  if (row.repositoryId !== expectedRepo.repositoryId) {
+    return { status: 'refused', reason: 'binding_changed' };
+  }
   const preAuth = await verifyAlertWriteAccess(ctx, row.siteId, expectedOwnerId, expectedRepo);
   if (!preAuth.ok) {
     await recordRowState(ctx, row, { deliveryState: 'unknown', issueState: 'unknown' }, alertsByMarker);
@@ -201,6 +204,9 @@ export async function deliverCommentRow(
   payloadOverride: WebScanAlertPayload | null,
   alertsByMarker: Map<string, WebScanAlert>,
 ): Promise<{ status: 'delivered' } | { status: 'unknown' } | { status: 'refused'; reason: string }> {
+  if (row.repositoryId !== expectedRepo.repositoryId) {
+    return { status: 'refused', reason: 'binding_changed' };
+  }
   const preAuth = await verifyAlertWriteAccess(ctx, row.siteId, expectedOwnerId, expectedRepo);
   if (!preAuth.ok) {
     await recordRowState(ctx, row, { deliveryState: 'unknown', issueState: 'unknown' }, alertsByMarker);
@@ -282,7 +288,8 @@ export async function observeEpisodeIssueState(
   alertsByMarker: Map<string, WebScanAlert>,
 ): Promise<AlertIssueState> {
   const issueMarker = deliveryMarker(episode, 'issue');
-  const row = alertsByMarker.get(issueMarker);
+  const candidate = alertsByMarker.get(issueMarker);
+  const row = candidate !== undefined && candidate.repositoryId === repo.repositoryId ? candidate : undefined;
 
   if (row !== undefined && row.issueNumber !== null) {
     try {

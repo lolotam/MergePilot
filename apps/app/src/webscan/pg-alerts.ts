@@ -39,7 +39,11 @@ async function upsertAlertTx(
       .where(eq(webScanAlerts.deliveryMarker, input.deliveryMarker))
       .limit(1);
     const existing = existingRows[0];
-    if (existing !== undefined && (existing.deliveryState === 'sent' || existing.deliveryState === 'closed')) {
+    if (
+      existing !== undefined &&
+      existing.repositoryId === input.repositoryId &&
+      (existing.deliveryState === 'sent' || existing.deliveryState === 'closed')
+    ) {
       return toWebScanAlert(existing);
     }
   }
@@ -67,6 +71,9 @@ async function upsertAlertTx(
     .onConflictDoUpdate({
       target: webScanAlerts.deliveryMarker,
       set: {
+        repositoryId: input.repositoryId,
+        installationId: input.installationId,
+        githubAccountId: input.githubAccountId,
         issueNumber:
           input.issueNumber === undefined ? sql`${webScanAlerts.issueNumber}` : input.issueNumber,
         actionKind:
@@ -153,6 +160,7 @@ export async function reserveAlertEvaluation(
           and(
             eq(webScanAlerts.siteId, input.siteId),
             inArray(webScanAlerts.deliveryMarker, [...unknownMarkers]),
+            ...(current.repositoryId === null ? [] : [eq(webScanAlerts.repositoryId, current.repositoryId)]),
           ),
         )
         .returning();
