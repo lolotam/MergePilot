@@ -249,5 +249,42 @@ describe('synthetic fixture detection and placeholder redaction (B26 / B12)', ()
     ].join('\n');
     const weakResult = redactPatches([{ path: 'src/auth.test.ts', patch: weakPatch }], []);
     expect(weakResult.securityFindings).toHaveLength(5);
+
+    const genericPemBegin = ['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' ');
+    const genericPemEnd = ['-----END', 'PRIVATE', 'KEY-----'].join(' ');
+    const multiLinePyRealPem = [
+      '@@ -1,0 +1,3 @@',
+      `+key = b"${genericPemBegin}\\n"`,
+      `+b"${realPemBody}\\n"`,
+      `+b"${genericPemEnd}"`,
+    ].join('\n');
+    const singleLinePyRealPem = `@@ -1,0 +1,1 @@\n+key = b"${genericPemBegin}\\n" b"${realPemBody}\\n" b"${genericPemEnd}"`;
+    const varConcatRealPem = [
+      '@@ -1,0 +1,3 @@',
+      `+const k = "${genericPemBegin}\\n" +`,
+      '+secretKeyBytes +',
+      `+"\\n${genericPemEnd}"`,
+    ].join('\n');
+
+    for (const pyPatch of [multiLinePyRealPem, singleLinePyRealPem, varConcatRealPem]) {
+      const pyRes = redactPatches([{ path: 'tests/test_auth.py', patch: pyPatch }], []);
+      expect(pyRes.securityFindings).toHaveLength(1);
+      expect(pyRes.securityFindings[0]!.evidence).toBe('[REDACTED:pem]');
+    }
+    expect(
+      isSyntheticSecretFixture(
+        'pem',
+        `b"${genericPemBegin}\\n"\nb"${realPemBody}\\n"\nb"${genericPemEnd}"`,
+      ),
+    ).toBe(false);
+
+    const shortPyFakePem = [
+      '@@ -1,0 +1,3 @@',
+      `+key = b"${genericPemBegin}\\n"`,
+      '+b"shortFake\\n"',
+      `+b"${genericPemEnd}"`,
+    ].join('\n');
+    expect(redactPatches([{ path: 'tests/test_auth.py', patch: shortPyFakePem }], []).securityFindings).toEqual([]);
+    expect(isSyntheticSecretFixture('pem', `${genericPemBegin}\nMIIE...\n${genericPemEnd}`)).toBe(true);
   });
 });

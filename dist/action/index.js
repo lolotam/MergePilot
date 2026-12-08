@@ -139137,6 +139137,9 @@ var GENERIC_LABEL_WORDS = /* @__PURE__ */ new Set([
 var GENERIC_PROSE_WORDS = /* @__PURE__ */ new Set([...GENERIC_LABEL_WORDS, ...GENERIC_SYNTHETIC_WORDS]);
 var SIMPLE_GENERIC_SHAPE_RE = /^[A-Za-z0-9_.:/-]+$/;
 var PEM_INNER_RE = /^-----BEGIN [A-Z0-9_ -]*PRIVATE KEY-----([\s\S]*?)[+ -]?-----END [A-Z0-9_ -]*PRIVATE KEY-----$/;
+var PEM_TAIL_BOUNDARY_RE = /^(?:\\[rnt])*['"`]\s*[+,]?$/;
+var PEM_HEAD_BOUNDARY_RE = /^[+,]?\s*[bBrR]?['"`](?:\\[rnt])*$/;
+var PEM_QUOTED_LINE_RE = /^(?:\+\s*)?[bBrR]?(['"`])([A-Za-z0-9+/=_.:\\ -]*)\1(?:\s*[+,])?$/;
 var KNOWN_PREFIX_RE = /^(?:sk-ant-(?:api\d+-|oat\d+-)?|sk-proj-|sk-|AIza(?:Sy)?|(?:gh[posu]|github_pat)_|AKIA)/;
 var ALPHANUM_SEQUENCE = "0123456789abcdefghijklmnopqrstuvwxyz";
 function isAsciiLetter(ch) {
@@ -139258,10 +139261,49 @@ function isSyntheticPem(rawValue) {
   const inner = PEM_INNER_RE.exec(rawValue.trim())?.[1];
   if (!inner)
     return false;
-  const normalized = inner.replace(/\\[rnt]/g, "\n");
-  const compact = normalized.split(/\r?\n/).map((line) => line.replace(/^[+ -]/, "").replace(/^['"`+\s]+|['"`+\s]+$/g, "")).filter((line) => line && !/^[A-Za-z0-9-]+:\s/.test(line)).join("");
-  if (normalized.includes("...") || compact.length < 64 || !/^[A-Za-z0-9+/=]+$/.test(compact)) {
-    return true;
+  const trimmedLines = inner.split(/\r?\n/).map((line) => line.replace(/^[+ -]/, "").trim());
+  const firstLine = trimmedLines[0] ?? "";
+  const lastLine = trimmedLines[trimmedLines.length - 1] ?? "";
+  const quotedBlock = trimmedLines.length >= 2 && (PEM_TAIL_BOUNDARY_RE.test(firstLine) || PEM_HEAD_BOUNDARY_RE.test(lastLine));
+  const unwrappedLines = [];
+  if (quotedBlock) {
+    if (!PEM_TAIL_BOUNDARY_RE.test(firstLine) || !PEM_HEAD_BOUNDARY_RE.test(lastLine)) {
+      return false;
+    }
+    for (let i2 = 1; i2 < trimmedLines.length - 1; i2++) {
+      const line = trimmedLines[i2];
+      if (!line)
+        continue;
+      const quoted = PEM_QUOTED_LINE_RE.exec(line);
+      if (!quoted)
+        return false;
+      unwrappedLines.push(quoted[2]);
+    }
+  } else {
+    unwrappedLines.push(...trimmedLines);
+  }
+  const pieces = [];
+  for (const entry of unwrappedLines) {
+    for (const part of entry.replace(/\\r\\n|\\[rnt]/g, "\n").split("\n")) {
+      const clean = part.replace(/^[+ -]/, "").trim();
+      if (!clean || /^(?:Proc-Type|DEK-Info):\s/i.test(clean))
+        continue;
+      if (!/^[A-Za-z0-9+/=_.-]+$/.test(clean))
+        return false;
+      pieces.push(clean);
+    }
+  }
+  const compact = pieces.join("");
+  if (!compact)
+    return inner.trim().length === 0;
+  if (compact.includes(".")) {
+    return /^[A-Za-z0-9+/=_-]{0,24}\.{3}[A-Za-z0-9+/=_-]{0,24}$/.test(compact);
+  }
+  if (compact.length < 64) {
+    return /^[A-Za-z0-9+/=]+$/.test(compact) || isStructuredSyntheticValue(compact, /^[A-Za-z0-9_-]+$/, /[0-9_-]+/, GENERIC_SYNTHETIC_WORDS);
+  }
+  if (!/^[A-Za-z0-9+/=]+$/.test(compact)) {
+    return isStructuredSyntheticValue(compact, /^[A-Za-z0-9_-]+$/, /[0-9_-]+/, GENERIC_SYNTHETIC_WORDS);
   }
   return /^(.{1,4})\1{3,}$/.test(compact) || isStructuredSyntheticValue(compact, /^[A-Za-z0-9_-]+$/, /[0-9_-]+/, VENDOR_SYNTHETIC_WORDS);
 }
