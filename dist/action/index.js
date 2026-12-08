@@ -142995,7 +142995,7 @@ function numberLines(content) {
   return content.split(/\r?\n/).map((line, index) => `  ${index + 1}   ${line}`).join("\n");
 }
 function matchingPathInstructions(pathInstructions, filePaths) {
-  return pathInstructions.filter((pi) => filePaths.some((fp) => matchesGlob(fp, pi.path)));
+  return pathInstructions.filter((pi) => filePaths.some((fp) => matchesGlob(fp, pi.matchPath ?? pi.path)));
 }
 var OUTPUT_CONTRACT = `Respond with exactly one JSON object matching this schema (no prose before or after): the whole reply starts with "{" and ends with "}", with no markdown fence around it.
 {
@@ -144844,7 +144844,7 @@ function collectSources(input2) {
   for (const rf of input2.rulesFiles) {
     sources.push({ label: `RULES_FILE:${rf.path}`, content: rf.content, name: rf.path, kind: "file" });
   }
-  for (const pi of matchingPathInstructions([...input2.pathInstructions], input2.filePaths)) {
+  for (const pi of matchingPathInstructions(input2.pathInstructions, input2.filePaths)) {
     sources.push({
       label: `PATH_INSTRUCTIONS:${pi.path}`,
       content: pi.instructions,
@@ -145803,6 +145803,7 @@ async function runReview(input2) {
   }));
   const redactedPathInstructions = reviewCfg.pathInstructions.map((pi) => ({
     path: redactSecrets(pi.path, knownSecrets).text,
+    matchPath: pi.path,
     instructions: redactSecrets(pi.instructions, knownSecrets).text
   }));
   const promptConfig = { ...config2, review: { ...reviewCfg, pathInstructions: redactedPathInstructions } };
