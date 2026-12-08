@@ -18,17 +18,16 @@ interface AlsoAtMatch {
   end: number;
 }
 
-/** Parses one complete `path:line` entry (optionally backticked) without matching prose sentences. */
+/** Parses one complete `path:line` entry (optionally backticked or with `-N` range suffix) without matching prose. */
 function parseLocationEntry(raw: string, knownPaths: readonly string[]): { path: string; line: number } | null {
   let entry = raw.trim();
   if (!entry) return null;
   const backticked = entry.length >= 2 && entry.startsWith('`') && entry.endsWith('`');
   if (backticked) entry = entry.slice(1, -1).trim();
-  const colon = entry.lastIndexOf(':');
-  if (colon <= 0) return null;
-  const digits = entry.slice(colon + 1);
-  if (!/^\d+$/.test(digits)) return null;
-  const path = entry.slice(0, colon);
+  const match = /^(.*):(\d+)(?:[-–]\d+)?$/.exec(entry);
+  if (!match) return null;
+  const path = match[1]!;
+  const digits = match[2]!;
   if (!path || /^https?:\/\//i.test(path)) return null;
   if (knownPaths.includes(path)) return { path, line: Number(digits) };
   if (backticked && !path.includes('`') && !path.includes(':')) return { path, line: Number(digits) };
@@ -37,23 +36,46 @@ function parseLocationEntry(raw: string, knownPaths: readonly string[]): { path:
   return null;
 }
 
+function gapEntriesCount(gap: string, knownPaths: readonly string[]): number | null {
+  const parts = gap.split(',').map((part) => part.trim()).filter(Boolean);
+  for (const part of parts) {
+    if (parseLocationEntry(part, knownPaths) === null) return null;
+  }
+  return parts.length;
+}
+
 function isLocationListLine(line: string, knownPaths: readonly string[]): boolean {
   if (NON_LIST_LINE_RE.test(line)) return false;
   const stripped = line.replace(LIST_BULLET_RE, '').trim();
   if (!stripped) return false;
   const knownMatches = knownMatchesInText(stripped, knownPaths);
-  let remaining = '';
   let pos = 0;
+  let totalEntries = knownMatches.length;
   for (const match of knownMatches) {
-    const start = match.start > pos && stripped[match.start - 1] === '`' ? match.start - 1 : match.start;
-    const end = stripped[match.end] === '`' ? match.end + 1 : match.end;
-    remaining += stripped.slice(pos, start) + ',';
-    pos = end;
+    const hasLeftTick = match.start > pos && stripped[match.start - 1] === '`';
+    const hasRightTick = stripped[match.end] === '`';
+    if (hasLeftTick !== hasRightTick) return false;
+    const start = hasLeftTick ? match.start - 1 : match.start;
+    const end = hasRightTick ? match.end + 1 : match.end;
+    if (start < pos) return false;
+
+    let left = start - 1;
+    while (left >= pos && (stripped[left] === ' ' || stripped[left] === '\t')) left--;
+    if (left >= pos && stripped[left] !== ',') return false;
+
+    let right = end;
+    while (right < stripped.length && (stripped[right] === ' ' || stripped[right] === '\t')) right++;
+    if (right < stripped.length && stripped[right] !== ',') return false;
+
+    const gapEnd = left >= pos ? left : start;
+    const gapCount = gapEntriesCount(stripped.slice(pos, gapEnd), knownPaths);
+    if (gapCount === null) return false;
+    totalEntries += gapCount;
+    pos = right < stripped.length ? right + 1 : right;
   }
-  remaining += stripped.slice(pos);
-  const parts = remaining.split(',').map((part) => part.trim()).filter(Boolean);
-  if (parts.length === 0) return knownMatches.length > 0;
-  return parts.every((part) => parseLocationEntry(part, knownPaths) !== null);
+  const tailCount = gapEntriesCount(stripped.slice(pos), knownPaths);
+  if (tailCount === null) return false;
+  return totalEntries + tailCount > 0;
 }
 
 /**
@@ -87,10 +109,10 @@ function knownMatchesInText(text: string, paths: readonly string[]): AlsoAtMatch
   const matches: AlsoAtMatch[] = [];
   for (const path of paths) {
     const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    for (const place of text.matchAll(new RegExp(`(?<![\\w./-])${escaped}:(\\d+)`, 'g'))) {
+    for (const place of text.matchAll(new RegExp(`(?<![\\w./-])${escaped}:(\\d+)(?:[-–]\\d+)?`, 'g'))) {
       const digits = place[1] ?? '';
-      // The match is the path, a colon, then the line number.
-      const end = place.index + path.length + 1 + digits.length;
+      // The match is the path, a colon, the line number, and any `-N` range suffix.
+      const end = place.index + place[0].length;
       matches.push({ path, line: Number(digits), start: place.index, end });
     }
   }

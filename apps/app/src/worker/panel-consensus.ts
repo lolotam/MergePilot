@@ -110,6 +110,7 @@ export async function publishConsensus(
     owner: ctx.owner,
     repo: ctx.repo,
     pull_number: job.pullNumber,
+    headSha: job.headSha,
     publisherLogin: ctx.publisherLogin,
     findings: dedupeInputs,
     judge: dedupeJudge,

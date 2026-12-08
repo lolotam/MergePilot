@@ -37,3 +37,34 @@ it('keeps wrapped continuation lines containing comma-bearing known paths alongs
     { path: 'src/worker.ts', line: 30 },
   ]);
 });
+
+it('consumes -N range suffixes on continuation lines for both known and unknown paths (#221)', () => {
+  const body = 'Also at: `src/a, b.ts:12-18`,\n  `lib/b.ts:20-25`, src/c.ts:30–35';
+  expect(alsoAtPlacesWithFallback(body, ['src/a, b.ts'])).toEqual([
+    { path: 'src/a, b.ts', line: 12 },
+    { path: 'lib/b.ts', line: 20 },
+    { path: 'src/c.ts', line: 30 },
+  ]);
+});
+
+it('rejects concatenated known paths without comma, unmatched backticks, and prose on continuation lines (#221)', () => {
+  const concatenated = 'Also at: src/entry.ts:10\nsrc/worker.ts:30notes.md:40';
+  expect(alsoAtPlaces(concatenated, ['src/entry.ts', 'src/worker.ts', 'notes.md'])).toEqual([
+    { path: 'src/entry.ts', line: 10 },
+  ]);
+
+  const unmatchedTick = 'Also at: src/entry.ts:10\n`src/worker.ts:30';
+  expect(alsoAtPlaces(unmatchedTick, ['src/entry.ts', 'src/worker.ts'])).toEqual([
+    { path: 'src/entry.ts', line: 10 },
+  ]);
+
+  const leadingProse = 'Also at: src/entry.ts:10\nsee src/worker.ts:30';
+  expect(alsoAtPlaces(leadingProse, ['src/entry.ts', 'src/worker.ts'])).toEqual([
+    { path: 'src/entry.ts', line: 10 },
+  ]);
+
+  const commaOnlyLine = 'Also at: src/entry.ts:10\n  , , \nsrc/worker.ts:30';
+  expect(alsoAtPlaces(commaOnlyLine, ['src/entry.ts', 'src/worker.ts'])).toEqual([
+    { path: 'src/entry.ts', line: 10 },
+  ]);
+});

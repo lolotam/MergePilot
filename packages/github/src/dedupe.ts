@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto';
 import { judgeSameIssue, type Finding, type Judge, type SameIssuePair, type Secret } from '@mergepilot/engine';
-import type { GitHubClient, GitHubReviewComment } from './client.js';
+import type { CompareCommitsResult, GitHubClient, GitHubReviewComment } from './client.js';
+import {
+  parseFoldedAnchors,
+  parseTrailingFingerprint,
+  resolveFoldedAnchorsForComment,
+  stripTrailingFooter,
+  type FoldedAnchor,
+} from './folded-anchors.js';
 import { commentBotSlot, MAIN_BOT_SLOT } from './marker.js';
 import { listAllReviewComments } from './review-comments.js';
 
@@ -8,6 +15,7 @@ export interface DeduplicateFindingsParams {
   owner: string;
   repo: string;
   pull_number: number;
+  headSha?: string | undefined;
   publisherLogin: string;
   findings: Finding[];
   /**
@@ -45,24 +53,8 @@ export const SEMANTIC_LINE_WINDOW = 10;
 const MAX_CANDIDATES_PER_FINDING = 3;
 const MAX_SEMANTIC_PAIRS = 50;
 
-const FINGERPRINT_REGEX = /<!--\s*mp:f=([a-f0-9]+)\s*-->/i;
-/** Matches only the renderer's trailing metadata footer after `mp:f=`, never quoted body/evidence text. */
-const FOLDED_FINGERPRINTS_FOOTER_REGEX = /\n\n<!-- mp:f=[a-f0-9]+ -->\n\n<!-- mp:ff=([a-f0-9@,]+) -->(?:\n\n<!-- mergepilot:bot=\d+ -->)?\s*$/i;
 const TITLE_REGEX = /^###\s+(.+)$/m;
 const DISCLOSED_LINE_WINDOW = 3;
-
-function parseFoldedFingerprints(body: string | null | undefined): Array<{ fingerprint: string; line: number }> {
-  if (!body) return [];
-  const match = FOLDED_FINGERPRINTS_FOOTER_REGEX.exec(body);
-  if (!match?.[1]) return [];
-  const entries: Array<{ fingerprint: string; line: number }> = [];
-  for (const token of match[1].split(',')) {
-    const [fp, lineText] = token.split('@');
-    const line = Number(lineText);
-    if (fp && Number.isInteger(line) && line > 0) entries.push({ fingerprint: fp.toLowerCase(), line });
-  }
-  return entries;
-}
 
 /**
  * Normalizes finding titles for robust fingerprinting and similarity matching:
@@ -88,12 +80,10 @@ export function computeFindingFingerprint(finding: Finding): string {
 }
 
 /**
- * Parses the hidden fingerprint from a review comment body, or null if absent.
+ * Parses the hidden fingerprint from a review comment's trailing metadata footer, or null if absent.
  */
 export function parseFingerprintFromComment(body: string | null | undefined): string | null {
-  if (!body) return null;
-  const match = body.match(FINGERPRINT_REGEX);
-  return match && match[1] ? match[1].toLowerCase() : null;
+  return parseTrailingFingerprint(body);
 }
 
 /**
@@ -153,7 +143,7 @@ function isMergePilotComment(comment: GitHubReviewComment, publisherLogin: strin
   const login = comment.user?.login;
   if (!login) return false;
   if (login === publisherLogin) return true;
-  return login.endsWith('[bot]') && FINGERPRINT_REGEX.test(comment.body);
+  return login.endsWith('[bot]') && parseTrailingFingerprint(comment.body) !== null;
 }
 
 function rangesOverlap(r1: LineRange, r2: LineRange): boolean {
@@ -167,7 +157,7 @@ function rangesOverlap(r1: LineRange, r2: LineRange): boolean {
  */
 export async function deduplicateFindings(
   client: GitHubClient,
-  { owner, repo, pull_number, publisherLogin, findings, judge, knownSecrets = [], maxUsd, botSlot = MAIN_BOT_SLOT }: DeduplicateFindingsParams,
+  { owner, repo, pull_number, headSha, publisherLogin, findings, judge, knownSecrets = [], maxUsd, botSlot = MAIN_BOT_SLOT }: DeduplicateFindingsParams,
 ): Promise<DeduplicateFindingsResult> {
   if (findings.length === 0) {
     return { kept: [], dropped: [] };
@@ -203,27 +193,56 @@ export async function deduplicateFindings(
       body: string;
     }>
   >();
-  const foldedLinesByFp = new Map<string, number[]>();
+  const foldedAnchorsByFp = new Map<string, FoldedAnchor[]>();
+  const foldedAnchorsByPath = new Map<string, FoldedAnchor[]>();
+  const compareCache = new Map<string, CompareCommitsResult | null>();
+  const foldedQueue: Array<{ comment: GitHubReviewComment; parsedAnchors: FoldedAnchor[]; index: number }> = [];
 
-  for (const comment of existingComments) {
+  for (let index = 0; index < existingComments.length; index++) {
+    const comment = existingComments[index]!;
     const range = commentLineRange(comment);
     if (!range) continue;
     const path = comment.path;
     const fingerprint = parseFingerprintFromComment(comment.body);
     const title = parseTitleFromComment(comment.body);
-    const cleanedBody = (comment.body ?? '')
-      .replace(FOLDED_FINGERPRINTS_FOOTER_REGEX, '')
-      .replace(FINGERPRINT_REGEX, '')
-      .trim();
+    const cleanedBody = stripTrailingFooter(comment.body);
 
     const list = commentsByPath.get(path) ?? [];
     list.push({ range, fingerprint, title, body: cleanedBody });
     commentsByPath.set(path, list);
 
-    for (const entry of parseFoldedFingerprints(comment.body)) {
-      const lines = foldedLinesByFp.get(entry.fingerprint) ?? [];
-      lines.push(entry.line);
-      foldedLinesByFp.set(entry.fingerprint, lines);
+    const parsedAnchors = parseFoldedAnchors(comment.body);
+    if (parsedAnchors.length > 0) {
+      foldedQueue.push({ comment, parsedAnchors, index });
+    }
+  }
+
+  // Prioritize newest comments so MAX_COMPARE_SHAS covers the latest review commits first.
+  const legacyPathByFp = new Map<string, string>();
+  for (const finding of findings) {
+    if (finding.side === 'RIGHT') {
+      legacyPathByFp.set(computeFindingFingerprint(finding), finding.path);
+    }
+  }
+  foldedQueue.sort((a, b) => b.comment.id - a.comment.id || b.index - a.index);
+  for (const { comment, parsedAnchors } of foldedQueue) {
+    const resolvedAnchors = await resolveFoldedAnchorsForComment(comment, parsedAnchors, {
+      client,
+      owner,
+      repo,
+      headSha,
+      compareCache,
+      legacyPathByFp,
+    });
+    for (const anchor of resolvedAnchors) {
+      const byFp = foldedAnchorsByFp.get(anchor.fingerprint) ?? [];
+      byFp.push(anchor);
+      foldedAnchorsByFp.set(anchor.fingerprint, byFp);
+      if (anchor.path && anchor.normalizedTitle) {
+        const byPath = foldedAnchorsByPath.get(anchor.path) ?? [];
+        byPath.push(anchor);
+        foldedAnchorsByPath.set(anchor.path, byPath);
+      }
     }
   }
 
@@ -234,10 +253,20 @@ export async function deduplicateFindings(
 
   for (const finding of findings) {
     const findingFingerprint = computeFindingFingerprint(finding);
-    const alreadyFolded = (foldedLinesByFp.get(findingFingerprint) ?? []).some(
-      (line) => Math.abs(line - finding.line) <= DISCLOSED_LINE_WINDOW,
+    const alreadyFoldedByFp = (foldedAnchorsByFp.get(findingFingerprint) ?? []).some(
+      (anchor) =>
+        Math.abs(anchor.line - finding.line) <= DISCLOSED_LINE_WINDOW &&
+        (!anchor.side || anchor.side === finding.side) &&
+        (!anchor.path || anchor.path === finding.path),
     );
-    if (alreadyFolded) {
+    const alreadyFoldedByTitle = (foldedAnchorsByPath.get(finding.path) ?? []).some(
+      (anchor) =>
+        Math.abs(anchor.line - finding.line) <= DISCLOSED_LINE_WINDOW &&
+        (!anchor.side || anchor.side === finding.side) &&
+        Boolean(anchor.normalizedTitle) &&
+        isFoldedTitleMatch(anchor.normalizedTitle!, finding.title, anchor.line === finding.line),
+    );
+    if (alreadyFoldedByFp || alreadyFoldedByTitle) {
       dropped.push(finding);
       continue;
     }
@@ -312,4 +341,21 @@ function lineDistance(line: number, range: LineRange): number {
   if (line < range.start) return range.start - line;
   if (line > range.end) return line - range.end;
   return 0;
+}
+
+function isFoldedTitleMatch(anchorNormTitle: string, findingTitle: string, sameLine: boolean): boolean {
+  const normFinding = normalizeTitle(findingTitle);
+  if (!anchorNormTitle || !normFinding) return false;
+  if (anchorNormTitle === normFinding) return true;
+  if (!areTitlesSimilar(anchorNormTitle, normFinding)) return false;
+  if (sameLine) return true;
+  // Across adjacent (±1..3) lines, require one title's token set to contain the other's so
+  // templated sibling titles ("... check in foo" vs "... check in bar") are never dropped.
+  const wordsA = new Set(anchorNormTitle.split(' ').filter(Boolean));
+  const wordsB = new Set(normFinding.split(' ').filter(Boolean));
+  const [smaller, larger] = wordsA.size <= wordsB.size ? [wordsA, wordsB] : [wordsB, wordsA];
+  for (const word of smaller) {
+    if (!larger.has(word)) return false;
+  }
+  return true;
 }

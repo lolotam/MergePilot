@@ -97,6 +97,8 @@ export interface GitHubReviewComment {
   original_line?: number | null;
   start_line?: number | null;
   original_start_line?: number | null;
+  commit_id?: string | null;
+  original_commit_id?: string | null;
   side?: string;
   body: string;
   user?: { login: string } | null;

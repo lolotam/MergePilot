@@ -144627,13 +144627,11 @@ function parseLocationEntry(raw, knownPaths) {
   const backticked = entry.length >= 2 && entry.startsWith("`") && entry.endsWith("`");
   if (backticked)
     entry = entry.slice(1, -1).trim();
-  const colon = entry.lastIndexOf(":");
-  if (colon <= 0)
+  const match3 = /^(.*):(\d+)(?:[-–]\d+)?$/.exec(entry);
+  if (!match3)
     return null;
-  const digits = entry.slice(colon + 1);
-  if (!/^\d+$/.test(digits))
-    return null;
-  const path12 = entry.slice(0, colon);
+  const path12 = match3[1];
+  const digits = match3[2];
   if (!path12 || /^https?:\/\//i.test(path12))
     return null;
   if (knownPaths.includes(path12))
@@ -144646,6 +144644,14 @@ function parseLocationEntry(raw, knownPaths) {
     return { path: path12, line: Number(digits) };
   return null;
 }
+function gapEntriesCount(gap, knownPaths) {
+  const parts = gap.split(",").map((part) => part.trim()).filter(Boolean);
+  for (const part of parts) {
+    if (parseLocationEntry(part, knownPaths) === null)
+      return null;
+  }
+  return parts.length;
+}
 function isLocationListLine(line, knownPaths) {
   if (NON_LIST_LINE_RE.test(line))
     return false;
@@ -144653,19 +144659,38 @@ function isLocationListLine(line, knownPaths) {
   if (!stripped)
     return false;
   const knownMatches = knownMatchesInText(stripped, knownPaths);
-  let remaining = "";
   let pos = 0;
+  let totalEntries = knownMatches.length;
   for (const match3 of knownMatches) {
-    const start = match3.start > pos && stripped[match3.start - 1] === "`" ? match3.start - 1 : match3.start;
-    const end = stripped[match3.end] === "`" ? match3.end + 1 : match3.end;
-    remaining += stripped.slice(pos, start) + ",";
-    pos = end;
+    const hasLeftTick = match3.start > pos && stripped[match3.start - 1] === "`";
+    const hasRightTick = stripped[match3.end] === "`";
+    if (hasLeftTick !== hasRightTick)
+      return false;
+    const start = hasLeftTick ? match3.start - 1 : match3.start;
+    const end = hasRightTick ? match3.end + 1 : match3.end;
+    if (start < pos)
+      return false;
+    let left = start - 1;
+    while (left >= pos && (stripped[left] === " " || stripped[left] === "	"))
+      left--;
+    if (left >= pos && stripped[left] !== ",")
+      return false;
+    let right = end;
+    while (right < stripped.length && (stripped[right] === " " || stripped[right] === "	"))
+      right++;
+    if (right < stripped.length && stripped[right] !== ",")
+      return false;
+    const gapEnd = left >= pos ? left : start;
+    const gapCount = gapEntriesCount(stripped.slice(pos, gapEnd), knownPaths);
+    if (gapCount === null)
+      return false;
+    totalEntries += gapCount;
+    pos = right < stripped.length ? right + 1 : right;
   }
-  remaining += stripped.slice(pos);
-  const parts = remaining.split(",").map((part) => part.trim()).filter(Boolean);
-  if (parts.length === 0)
-    return knownMatches.length > 0;
-  return parts.every((part) => parseLocationEntry(part, knownPaths) !== null);
+  const tailCount = gapEntriesCount(stripped.slice(pos), knownPaths);
+  if (tailCount === null)
+    return false;
+  return totalEntries + tailCount > 0;
 }
 function alsoAtBlockRange(text, knownPaths = []) {
   const block = ALSO_AT_BLOCK_RE.exec(text);
@@ -144693,9 +144718,9 @@ function knownMatchesInText(text, paths) {
   const matches = [];
   for (const path12 of paths) {
     const escaped = path12.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    for (const place of text.matchAll(new RegExp(`(?<![\\w./-])${escaped}:(\\d+)`, "g"))) {
+    for (const place of text.matchAll(new RegExp(`(?<![\\w./-])${escaped}:(\\d+)(?:[-\u2013]\\d+)?`, "g"))) {
       const digits = place[1] ?? "";
-      const end = place.index + path12.length + 1 + digits.length;
+      const end = place.index + place[0].length;
       matches.push({ path: path12, line: Number(digits), start: place.index, end });
     }
   }
@@ -198731,6 +198756,193 @@ function renderBotIdentity(identity, language = "en") {
 
 import { createHash } from "node:crypto";
 
+var TRAILING_FOOTER_REGEX = /(?:^|\n)<!--\s{0,8}mp:f=([a-f0-9]+)\s{0,8}-->(?:(?:\r?\n){1,4}<!--\s{0,8}mp:ff=([a-f0-9@,]+)\s{0,8}-->)?(?:(?:\r?\n){1,4}<!--\s{0,8}mergepilot:bot=\d{1,2}\s{0,8}-->)?[ \t\r\n]{0,32}$/i;
+var HUNK_HEADER_RE4 = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+var MAX_COMPARE_SHAS = 5;
+var MAX_COMPARE_FILES = 300;
+function decodeHex(encoded) {
+  if (encoded.length === 0)
+    return "";
+  if (encoded.length % 2 !== 0 || !/^[a-f0-9]+$/i.test(encoded))
+    return null;
+  return Buffer.from(encoded, "hex").toString("utf8");
+}
+function matchTrailingFooter(body) {
+  if (!body)
+    return null;
+  const trimmed = body.trimEnd();
+  if (!trimmed.endsWith("-->"))
+    return null;
+  const match3 = TRAILING_FOOTER_REGEX.exec(trimmed);
+  return match3 ? { trimmed, match: match3 } : null;
+}
+function parseTrailingFingerprint(body) {
+  return matchTrailingFooter(body)?.match[1]?.toLowerCase() ?? null;
+}
+function stripTrailingFooter(body) {
+  if (!body)
+    return "";
+  const hit = matchTrailingFooter(body);
+  return hit ? hit.trimmed.slice(0, hit.match.index).trim() : body.trim();
+}
+function parseFoldedAnchors(body) {
+  const rawList = matchTrailingFooter(body)?.match[2];
+  if (!rawList)
+    return [];
+  const anchors = [];
+  for (const token of rawList.split(",")) {
+    const parts = token.split("@");
+    const fp = parts[0]?.toLowerCase();
+    const line = Number(parts[1]);
+    if (!fp || !/^[a-f0-9]+$/.test(fp) || !Number.isInteger(line) || line <= 0)
+      continue;
+    if (parts.length === 2) {
+      anchors.push({ fingerprint: fp, line });
+      continue;
+    }
+    if (parts.length === 5) {
+      const path12 = decodeHex(parts[2]);
+      const normalizedTitle = decodeHex(parts[3]);
+      const side = parts[4] === "1" ? "RIGHT" : parts[4] === "0" ? "LEFT" : null;
+      if (!side || !path12 || normalizedTitle === null)
+        continue;
+      anchors.push({
+        fingerprint: fp,
+        line,
+        path: path12,
+        side,
+        ...normalizedTitle ? { normalizedTitle } : {}
+      });
+    }
+  }
+  return anchors;
+}
+function remapLineAcrossPatch(patch, oldLine) {
+  const lines = patch.split(/\r?\n/);
+  let delta = 0;
+  let idx = 0;
+  while (idx < lines.length) {
+    const header2 = HUNK_HEADER_RE4.exec(lines[idx]);
+    if (!header2) {
+      idx++;
+      continue;
+    }
+    idx++;
+    const oldStart = Number(header2[1]);
+    const oldCount = header2[2] !== void 0 ? Number(header2[2]) : 1;
+    const newStart = Number(header2[3]);
+    const newCount = header2[4] !== void 0 ? Number(header2[4]) : 1;
+    if (oldCount === 0) {
+      if (oldLine <= oldStart)
+        return oldLine + delta;
+      delta += newCount;
+      while (idx < lines.length && !HUNK_HEADER_RE4.test(lines[idx]))
+        idx++;
+      continue;
+    }
+    if (oldLine < oldStart)
+      return oldLine + delta;
+    if (oldLine >= oldStart + oldCount) {
+      delta = (newCount === 0 ? newStart + 1 : newStart + newCount) - (oldStart + oldCount);
+      while (idx < lines.length && !HUNK_HEADER_RE4.test(lines[idx]))
+        idx++;
+      continue;
+    }
+    let oldCur = oldStart;
+    let newCur = newStart;
+    while (idx < lines.length && !HUNK_HEADER_RE4.test(lines[idx])) {
+      const line = lines[idx];
+      idx++;
+      if (line.startsWith("\\"))
+        continue;
+      if (oldCur >= oldStart + oldCount && newCur >= newStart + newCount)
+        continue;
+      if (line.startsWith("+")) {
+        newCur++;
+      } else if (line.startsWith("-")) {
+        if (oldCur === oldLine)
+          return null;
+        oldCur++;
+      } else {
+        if (oldCur === oldLine)
+          return newCur;
+        oldCur++;
+        newCur++;
+      }
+    }
+    return null;
+  }
+  return oldLine + delta;
+}
+function findComparedFile(files, anchorPath) {
+  const renamedFromAnchor = files.find((file2) => file2.status === "renamed" && file2.previous_filename === anchorPath);
+  if (renamedFromAnchor)
+    return renamedFromAnchor;
+  const samePath = files.find((file2) => file2.status !== "renamed" && file2.status !== "copied" && file2.filename === anchorPath);
+  if (samePath)
+    return samePath;
+  if (files.some((file2) => file2.filename === anchorPath))
+    return "replaced";
+  return void 0;
+}
+async function resolveFoldedAnchorsForComment(comment, anchors, params) {
+  if (anchors.length === 0)
+    return [];
+  const pubSha = comment.original_commit_id ?? comment.commit_id ?? void 0;
+  const { headSha, client, owner, repo, compareCache } = params;
+  if (!headSha)
+    return [...anchors];
+  if (!pubSha) {
+    return comment.original_line != null && comment.line === null ? [] : [...anchors];
+  }
+  if (pubSha === headSha)
+    return [...anchors];
+  let compare = compareCache.get(pubSha);
+  if (compare === void 0 && !compareCache.has(pubSha)) {
+    if (compareCache.size >= MAX_COMPARE_SHAS || !client.compareCommits) {
+      compare = null;
+    } else {
+      compare = await client.compareCommits({ owner, repo, base: pubSha, head: headSha }).catch(() => null);
+    }
+    compareCache.set(pubSha, compare);
+  }
+  if (!compare || compare.status !== "ahead")
+    return [];
+  const resolved = [];
+  for (const anchor3 of anchors) {
+    if (anchor3.side === "LEFT")
+      continue;
+    const sourcePath = anchor3.path ?? (anchor3.side === void 0 ? params.legacyPathByFp?.get(anchor3.fingerprint) : void 0);
+    if (!sourcePath) {
+      if (anchor3.side === void 0 && compare.files.length === 0) {
+        resolved.push({ ...anchor3, side: "RIGHT" });
+      }
+      continue;
+    }
+    const baseAnchor = { ...anchor3, path: sourcePath, side: "RIGHT" };
+    const changed = findComparedFile(compare.files, sourcePath);
+    if (!changed) {
+      if (compare.files.length < MAX_COMPARE_FILES)
+        resolved.push(baseAnchor);
+      continue;
+    }
+    if (changed === "replaced" || changed.status === "removed" || changed.status === "added")
+      continue;
+    const nextPath = changed.filename;
+    if (!changed.patch) {
+      if (changed.status === "renamed" && changed.changes === 0) {
+        resolved.push({ ...baseAnchor, path: nextPath });
+      }
+      continue;
+    }
+    const nextLine = remapLineAcrossPatch(changed.patch, anchor3.line);
+    if (nextLine === null)
+      continue;
+    resolved.push({ ...baseAnchor, path: nextPath, line: nextLine });
+  }
+  return resolved;
+}
+
 var COMMENTS_PAGE_SIZE = 100;
 async function listAllReviewComments(client, params) {
   if (!client.listReviewCommentsPage)
@@ -198747,25 +198959,8 @@ async function listAllReviewComments(client, params) {
 var SEMANTIC_LINE_WINDOW = 10;
 var MAX_CANDIDATES_PER_FINDING = 3;
 var MAX_SEMANTIC_PAIRS = 50;
-var FINGERPRINT_REGEX = /<!--\s*mp:f=([a-f0-9]+)\s*-->/i;
-var FOLDED_FINGERPRINTS_FOOTER_REGEX = /\n\n<!-- mp:f=[a-f0-9]+ -->\n\n<!-- mp:ff=([a-f0-9@,]+) -->(?:\n\n<!-- mergepilot:bot=\d+ -->)?\s*$/i;
 var TITLE_REGEX = /^###\s+(.+)$/m;
 var DISCLOSED_LINE_WINDOW = 3;
-function parseFoldedFingerprints(body) {
-  if (!body)
-    return [];
-  const match3 = FOLDED_FINGERPRINTS_FOOTER_REGEX.exec(body);
-  if (!match3?.[1])
-    return [];
-  const entries = [];
-  for (const token of match3[1].split(",")) {
-    const [fp, lineText] = token.split("@");
-    const line = Number(lineText);
-    if (fp && Number.isInteger(line) && line > 0)
-      entries.push({ fingerprint: fp.toLowerCase(), line });
-  }
-  return entries;
-}
 function normalizeTitle2(title) {
   return title.toLowerCase().trim().replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ");
 }
@@ -198776,10 +198971,7 @@ function computeFindingFingerprint(finding) {
   return createHash("sha256").update(payload).digest("hex").slice(0, 16);
 }
 function parseFingerprintFromComment(body) {
-  if (!body)
-    return null;
-  const match3 = body.match(FINGERPRINT_REGEX);
-  return match3 && match3[1] ? match3[1].toLowerCase() : null;
+  return parseTrailingFingerprint(body);
 }
 function parseTitleFromComment(body) {
   if (!body)
@@ -198825,12 +199017,12 @@ function isMergePilotComment(comment, publisherLogin) {
     return false;
   if (login === publisherLogin)
     return true;
-  return login.endsWith("[bot]") && FINGERPRINT_REGEX.test(comment.body);
+  return login.endsWith("[bot]") && parseTrailingFingerprint(comment.body) !== null;
 }
 function rangesOverlap(r1, r2) {
   return r1.start <= r2.end && r1.end >= r2.start;
 }
-async function deduplicateFindings(client, { owner, repo, pull_number, publisherLogin, findings, judge, knownSecrets = [], maxUsd, botSlot = MAIN_BOT_SLOT }) {
+async function deduplicateFindings(client, { owner, repo, pull_number, headSha, publisherLogin, findings, judge, knownSecrets = [], maxUsd, botSlot = MAIN_BOT_SLOT }) {
   if (findings.length === 0) {
     return { kept: [], dropped: [] };
   }
@@ -198848,22 +199040,52 @@ async function deduplicateFindings(client, { owner, repo, pull_number, publisher
     return { kept: [...findings], dropped: [] };
   }
   const commentsByPath = /* @__PURE__ */ new Map();
-  const foldedLinesByFp = /* @__PURE__ */ new Map();
-  for (const comment of existingComments) {
+  const foldedAnchorsByFp = /* @__PURE__ */ new Map();
+  const foldedAnchorsByPath = /* @__PURE__ */ new Map();
+  const compareCache = /* @__PURE__ */ new Map();
+  const foldedQueue = [];
+  for (let index = 0; index < existingComments.length; index++) {
+    const comment = existingComments[index];
     const range = commentLineRange(comment);
     if (!range)
       continue;
     const path12 = comment.path;
     const fingerprint = parseFingerprintFromComment(comment.body);
     const title = parseTitleFromComment(comment.body);
-    const cleanedBody = (comment.body ?? "").replace(FOLDED_FINGERPRINTS_FOOTER_REGEX, "").replace(FINGERPRINT_REGEX, "").trim();
+    const cleanedBody = stripTrailingFooter(comment.body);
     const list = commentsByPath.get(path12) ?? [];
     list.push({ range, fingerprint, title, body: cleanedBody });
     commentsByPath.set(path12, list);
-    for (const entry of parseFoldedFingerprints(comment.body)) {
-      const lines = foldedLinesByFp.get(entry.fingerprint) ?? [];
-      lines.push(entry.line);
-      foldedLinesByFp.set(entry.fingerprint, lines);
+    const parsedAnchors = parseFoldedAnchors(comment.body);
+    if (parsedAnchors.length > 0) {
+      foldedQueue.push({ comment, parsedAnchors, index });
+    }
+  }
+  const legacyPathByFp = /* @__PURE__ */ new Map();
+  for (const finding of findings) {
+    if (finding.side === "RIGHT") {
+      legacyPathByFp.set(computeFindingFingerprint(finding), finding.path);
+    }
+  }
+  foldedQueue.sort((a, b) => b.comment.id - a.comment.id || b.index - a.index);
+  for (const { comment, parsedAnchors } of foldedQueue) {
+    const resolvedAnchors = await resolveFoldedAnchorsForComment(comment, parsedAnchors, {
+      client,
+      owner,
+      repo,
+      headSha,
+      compareCache,
+      legacyPathByFp
+    });
+    for (const anchor3 of resolvedAnchors) {
+      const byFp = foldedAnchorsByFp.get(anchor3.fingerprint) ?? [];
+      byFp.push(anchor3);
+      foldedAnchorsByFp.set(anchor3.fingerprint, byFp);
+      if (anchor3.path && anchor3.normalizedTitle) {
+        const byPath = foldedAnchorsByPath.get(anchor3.path) ?? [];
+        byPath.push(anchor3);
+        foldedAnchorsByPath.set(anchor3.path, byPath);
+      }
     }
   }
   const kept = [];
@@ -198872,8 +199094,9 @@ async function deduplicateFindings(client, { owner, repo, pull_number, publisher
   const pairFinding = /* @__PURE__ */ new Map();
   for (const finding of findings) {
     const findingFingerprint = computeFindingFingerprint(finding);
-    const alreadyFolded = (foldedLinesByFp.get(findingFingerprint) ?? []).some((line) => Math.abs(line - finding.line) <= DISCLOSED_LINE_WINDOW);
-    if (alreadyFolded) {
+    const alreadyFoldedByFp = (foldedAnchorsByFp.get(findingFingerprint) ?? []).some((anchor3) => Math.abs(anchor3.line - finding.line) <= DISCLOSED_LINE_WINDOW && (!anchor3.side || anchor3.side === finding.side) && (!anchor3.path || anchor3.path === finding.path));
+    const alreadyFoldedByTitle = (foldedAnchorsByPath.get(finding.path) ?? []).some((anchor3) => Math.abs(anchor3.line - finding.line) <= DISCLOSED_LINE_WINDOW && (!anchor3.side || anchor3.side === finding.side) && Boolean(anchor3.normalizedTitle) && isFoldedTitleMatch(anchor3.normalizedTitle, finding.title, anchor3.line === finding.line));
+    if (alreadyFoldedByFp || alreadyFoldedByTitle) {
       dropped.push(finding);
       continue;
     }
@@ -198937,6 +199160,25 @@ function lineDistance(line, range) {
   if (line > range.end)
     return line - range.end;
   return 0;
+}
+function isFoldedTitleMatch(anchorNormTitle, findingTitle, sameLine) {
+  const normFinding = normalizeTitle2(findingTitle);
+  if (!anchorNormTitle || !normFinding)
+    return false;
+  if (anchorNormTitle === normFinding)
+    return true;
+  if (!areTitlesSimilar(anchorNormTitle, normFinding))
+    return false;
+  if (sameLine)
+    return true;
+  const wordsA = new Set(anchorNormTitle.split(" ").filter(Boolean));
+  const wordsB = new Set(normFinding.split(" ").filter(Boolean));
+  const [smaller, larger] = wordsA.size <= wordsB.size ? [wordsA, wordsB] : [wordsB, wordsA];
+  for (const word of smaller) {
+    if (!larger.has(word))
+      return false;
+  }
+  return true;
 }
 
 var LABELS_AR = {
@@ -199028,6 +199270,7 @@ ${marker}` : marker;
     owner,
     repo,
     pull_number,
+    headSha: expectedHeadSha,
     publisherLogin,
     findings: inline,
     botSlot
@@ -199101,7 +199344,7 @@ function withoutBaseHunks(comparePatch, basePatch, prPatch) {
 var REVIEW_REQUESTED_REASON = "review requested";
 var PREVIOUS_PARTIAL_REASON = "previous review was incomplete";
 var REVIEWS_PAGE_SIZE2 = 100;
-var MAX_COMPARE_FILES = 300;
+var MAX_COMPARE_FILES2 = 300;
 var SNAPSHOT_PATH_RE2 = /(^|\/)(?:migrations|drizzle)\/meta\/(\d+)_snapshot\.json$/;
 async function findReviewBase(client, { owner, repo, pull_number, publisherLogin, botSlot = MAIN_BOT_SLOT }) {
   let page = 1;
@@ -199182,7 +199425,7 @@ async function selectIncrementalFiles(client, { owner, repo, pull_number, headSh
       reason: "history rewritten since last review"
     };
   }
-  if (comparison.files.length >= MAX_COMPARE_FILES) {
+  if (comparison.files.length >= MAX_COMPARE_FILES2) {
     return {
       mode: "full",
       files: prFiles,
@@ -200821,6 +201064,7 @@ async function reviewPullRequest(ctx) {
       owner,
       repo,
       pull_number: pullNumber,
+      headSha,
       publisherLogin,
       findings: reviewResult.inline,
       judge: dedupeJudgeOf(judge),

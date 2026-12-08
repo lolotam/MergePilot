@@ -111,6 +111,7 @@ export async function publishReview(
           owner,
           repo,
           pull_number,
+          headSha: expectedHeadSha,
           publisherLogin,
           findings: inline,
           botSlot,
