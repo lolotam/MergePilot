@@ -42,18 +42,18 @@ describe('folded-anchors compatibility, renames, side scoping, and regex lineari
       line: 42,
       title: 'Fix UTF-8 خطأ -- upper CASE',
     });
-    const token = encodeFoldedAnchor({
+    const encoded = encodeFoldedAnchor({
       fingerprint: computeFindingFingerprint(folded),
       line: folded.line,
       path: folded.path,
       normalizedTitle: normalizeTitle(folded.title),
       side: folded.side,
     });
-    attachFoldedFingerprints(primary, [token]);
+    attachFoldedFingerprints(primary, [encoded]);
     const body = renderFindingComment(primary, { language: 'en', suggestionsAsCode: false, botSlot: 2 });
 
     const match = LEGACY_FOLDED_FOOTER_RE.exec(body);
-    expect(match?.[1]).toBe(token);
+    expect(match?.[1]).toBe(encoded);
     const [fp, lineText] = match![1]!.split('@');
     expect(fp).toBe(computeFindingFingerprint(folded));
     expect(Number(lineText)).toBe(42);
@@ -134,9 +134,9 @@ describe('folded-anchors compatibility, renames, side scoping, and regex lineari
     ])).toEqual([]);
   });
 
-  it('matches side on same commit and scopes out LEFT or legacy unknown-side anchors across commits', async () => {
+  it('matches side on same commit, remaps legacy 2-part RIGHT anchors across commits, and scopes out LEFT anchors', async () => {
     const leftOrig = makeFinding({ id: 'orig-left', path: 'src/target.ts', line: 50, side: 'LEFT' });
-    const leftToken = encodeFoldedAnchor({
+    const leftEncoded = encodeFoldedAnchor({
       fingerprint: computeFindingFingerprint(leftOrig),
       line: 50,
       path: 'src/target.ts',
@@ -144,7 +144,7 @@ describe('folded-anchors compatibility, renames, side scoping, and regex lineari
       side: 'LEFT',
     });
     const rightOrig = makeFinding({ id: 'orig-right', path: 'src/right.ts', line: 50, side: 'RIGHT' });
-    const legacyToken = `${computeFindingFingerprint(rightOrig)}@50`;
+    const legacyEntry = [computeFindingFingerprint(rightOrig), '50'].join('@');
     const makeClient = (commitId: string) =>
       ({
         listReviewCommentsPage: async () => [
@@ -154,10 +154,22 @@ describe('folded-anchors compatibility, renames, side scoping, and regex lineari
             line: 5,
             commit_id: commitId,
             user: { login: PUBLISHER },
-            body: `### Primary\n\n<!-- mp:f=1111111111111111 -->\n\n<!-- mp:ff=${leftToken},${legacyToken} -->`,
+            body: `### Primary\n\n<!-- mp:f=1111111111111111 -->\n\n<!-- mp:ff=${leftEncoded},${legacyEntry} -->`,
           },
         ],
-        compareCommits: async () => ({ status: 'ahead' as const, files: [] }),
+        compareCommits: async () => ({
+          status: 'ahead' as const,
+          files: [
+            {
+              filename: 'src/right.ts',
+              status: 'modified',
+              additions: 20,
+              deletions: 0,
+              changes: 20,
+              patch: `@@ -5,0 +6,20 @@\n${Array.from({ length: 20 }, () => '+// shift').join('\n')}`,
+            },
+          ],
+        }),
       }) as unknown as GitHubClient;
 
     const repeatLeft = makeFinding({ id: 'new-left', path: 'src/target.ts', line: 50, side: 'LEFT' });
@@ -173,17 +185,69 @@ describe('folded-anchors compatibility, renames, side scoping, and regex lineari
     expect(sameCommit.dropped).toEqual([repeatLeft]);
     expect(sameCommit.kept).toEqual([freshRight]);
 
-    const legacyCandidate = makeFinding({ id: 'leg', path: 'src/right.ts', line: 50, side: 'RIGHT' });
+    const shiftedLegacyRight = makeFinding({ id: 'leg-shift', path: 'src/right.ts', line: 70, side: 'RIGHT' });
+    const freshAtOldLegacyLine = makeFinding({ id: 'leg-old', path: 'src/right.ts', line: 50, side: 'RIGHT' });
     const crossCommit = await deduplicateFindings(makeClient('sha-1'), {
       owner: 'o',
       repo: 'r',
       pull_number: 1,
       headSha: 'sha-2',
       publisherLogin: PUBLISHER,
-      findings: [repeatLeft, legacyCandidate],
+      findings: [repeatLeft, shiftedLegacyRight, freshAtOldLegacyLine],
     });
-    expect(crossCommit.kept).toEqual([repeatLeft, legacyCandidate]);
-    expect(crossCommit.dropped).toEqual([]);
+    expect(crossCommit.dropped).toEqual([shiftedLegacyRight]);
+    expect(crossCommit.kept).toEqual([repeatLeft, freshAtOldLegacyLine]);
+  });
+
+  it('requires word-set containment across adjacent lines so templated sibling titles are kept', async () => {
+    const foldedOrig = makeFinding({
+      id: 'orig-service',
+      path: 'src/service.ts',
+      line: 50,
+      title: 'Missing null pointer validation check in foo',
+    });
+    const encoded = encodeFoldedAnchor({
+      fingerprint: computeFindingFingerprint(foldedOrig),
+      line: 50,
+      path: 'src/service.ts',
+      normalizedTitle: normalizeTitle(foldedOrig.title),
+      side: 'RIGHT',
+    });
+    const client = {
+      listReviewCommentsPage: async () => [
+        {
+          id: 11,
+          path: 'src/entry.ts',
+          line: 5,
+          commit_id: 'sha-1',
+          user: { login: PUBLISHER },
+          body: `### Primary\n\n<!-- mp:f=2222222222222222 -->\n\n<!-- mp:ff=${encoded} -->`,
+        },
+      ],
+    } as unknown as GitHubClient;
+
+    const sibling = makeFinding({
+      id: 'sib',
+      path: 'src/service.ts',
+      line: 52,
+      title: 'Missing null pointer validation check in bar',
+    });
+    const shortenedRepeat = makeFinding({
+      id: 'rep',
+      path: 'src/service.ts',
+      line: 51,
+      title: 'Missing null pointer check in foo',
+    });
+    const res = await deduplicateFindings(client, {
+      owner: 'o',
+      repo: 'r',
+      pull_number: 1,
+      headSha: 'sha-1',
+      publisherLogin: PUBLISHER,
+      findings: [sibling, shortenedRepeat],
+    });
+    expect(res.kept).toEqual([sibling]);
+    expect(res.dropped).toEqual([shortenedRepeat]);
   });
 
   it('rejects 65k-newline bodies without quadratic backtracking', () => {

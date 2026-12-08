@@ -174,6 +174,7 @@ export async function resolveFoldedAnchorsForComment(
     repo: string;
     headSha?: string | undefined;
     compareCache: Map<string, CompareCommitsResult | null>;
+    legacyPathByFp?: ReadonlyMap<string, string> | undefined;
   },
 ): Promise<FoldedAnchor[]> {
   if (anchors.length === 0) return [];
@@ -202,24 +203,31 @@ export async function resolveFoldedAnchorsForComment(
 
   const resolved: FoldedAnchor[] = [];
   for (const anchor of anchors) {
-    // Only RIGHT-side anchors belong to `pubSha`; LEFT (base-side) and legacy unknown-side tokens cannot cross commits.
-    if (anchor.side !== 'RIGHT' || !anchor.path) continue;
-    const changed = findComparedFile(compare.files, anchor.path);
+    if (anchor.side === 'LEFT') continue;
+    const sourcePath = anchor.path ?? (anchor.side === undefined ? params.legacyPathByFp?.get(anchor.fingerprint) : undefined);
+    if (!sourcePath) {
+      if (anchor.side === undefined && compare.files.length === 0) {
+        resolved.push({ ...anchor, side: 'RIGHT' });
+      }
+      continue;
+    }
+    const baseAnchor: FoldedAnchor = { ...anchor, path: sourcePath, side: 'RIGHT' };
+    const changed = findComparedFile(compare.files, sourcePath);
     if (!changed) {
-      if (compare.files.length < MAX_COMPARE_FILES) resolved.push(anchor);
+      if (compare.files.length < MAX_COMPARE_FILES) resolved.push(baseAnchor);
       continue;
     }
     if (changed === 'replaced' || changed.status === 'removed' || changed.status === 'added') continue;
     const nextPath = changed.filename;
     if (!changed.patch) {
       if (changed.status === 'renamed' && changed.changes === 0) {
-        resolved.push({ ...anchor, path: nextPath });
+        resolved.push({ ...baseAnchor, path: nextPath });
       }
       continue;
     }
     const nextLine = remapLineAcrossPatch(changed.patch, anchor.line);
     if (nextLine === null) continue;
-    resolved.push({ ...anchor, path: nextPath, line: nextLine });
+    resolved.push({ ...baseAnchor, path: nextPath, line: nextLine });
   }
   return resolved;
 }

@@ -218,6 +218,12 @@ export async function deduplicateFindings(
   }
 
   // Prioritize newest comments so MAX_COMPARE_SHAS covers the latest review commits first.
+  const legacyPathByFp = new Map<string, string>();
+  for (const finding of findings) {
+    if (finding.side === 'RIGHT') {
+      legacyPathByFp.set(computeFindingFingerprint(finding), finding.path);
+    }
+  }
   foldedQueue.sort((a, b) => b.comment.id - a.comment.id || b.index - a.index);
   for (const { comment, parsedAnchors } of foldedQueue) {
     const resolvedAnchors = await resolveFoldedAnchorsForComment(comment, parsedAnchors, {
@@ -226,6 +232,7 @@ export async function deduplicateFindings(
       repo,
       headSha,
       compareCache,
+      legacyPathByFp,
     });
     for (const anchor of resolvedAnchors) {
       const byFp = foldedAnchorsByFp.get(anchor.fingerprint) ?? [];
@@ -257,7 +264,7 @@ export async function deduplicateFindings(
         Math.abs(anchor.line - finding.line) <= DISCLOSED_LINE_WINDOW &&
         (!anchor.side || anchor.side === finding.side) &&
         Boolean(anchor.normalizedTitle) &&
-        areTitlesSimilar(anchor.normalizedTitle!, finding.title),
+        isFoldedTitleMatch(anchor.normalizedTitle!, finding.title, anchor.line === finding.line),
     );
     if (alreadyFoldedByFp || alreadyFoldedByTitle) {
       dropped.push(finding);
@@ -334,4 +341,21 @@ function lineDistance(line: number, range: LineRange): number {
   if (line < range.start) return range.start - line;
   if (line > range.end) return line - range.end;
   return 0;
+}
+
+function isFoldedTitleMatch(anchorNormTitle: string, findingTitle: string, sameLine: boolean): boolean {
+  const normFinding = normalizeTitle(findingTitle);
+  if (!anchorNormTitle || !normFinding) return false;
+  if (anchorNormTitle === normFinding) return true;
+  if (!areTitlesSimilar(anchorNormTitle, normFinding)) return false;
+  if (sameLine) return true;
+  // Across adjacent (±1..3) lines, require one title's token set to contain the other's so
+  // templated sibling titles ("... check in foo" vs "... check in bar") are never dropped.
+  const wordsA = new Set(anchorNormTitle.split(' ').filter(Boolean));
+  const wordsB = new Set(normFinding.split(' ').filter(Boolean));
+  const [smaller, larger] = wordsA.size <= wordsB.size ? [wordsA, wordsB] : [wordsB, wordsA];
+  for (const word of smaller) {
+    if (!larger.has(word)) return false;
+  }
+  return true;
 }

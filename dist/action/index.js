@@ -198910,12 +198910,20 @@ async function resolveFoldedAnchorsForComment(comment, anchors, params) {
     return [];
   const resolved = [];
   for (const anchor3 of anchors) {
-    if (anchor3.side !== "RIGHT" || !anchor3.path)
+    if (anchor3.side === "LEFT")
       continue;
-    const changed = findComparedFile(compare.files, anchor3.path);
+    const sourcePath = anchor3.path ?? (anchor3.side === void 0 ? params.legacyPathByFp?.get(anchor3.fingerprint) : void 0);
+    if (!sourcePath) {
+      if (anchor3.side === void 0 && compare.files.length === 0) {
+        resolved.push({ ...anchor3, side: "RIGHT" });
+      }
+      continue;
+    }
+    const baseAnchor = { ...anchor3, path: sourcePath, side: "RIGHT" };
+    const changed = findComparedFile(compare.files, sourcePath);
     if (!changed) {
       if (compare.files.length < MAX_COMPARE_FILES)
-        resolved.push(anchor3);
+        resolved.push(baseAnchor);
       continue;
     }
     if (changed === "replaced" || changed.status === "removed" || changed.status === "added")
@@ -198923,14 +198931,14 @@ async function resolveFoldedAnchorsForComment(comment, anchors, params) {
     const nextPath = changed.filename;
     if (!changed.patch) {
       if (changed.status === "renamed" && changed.changes === 0) {
-        resolved.push({ ...anchor3, path: nextPath });
+        resolved.push({ ...baseAnchor, path: nextPath });
       }
       continue;
     }
     const nextLine = remapLineAcrossPatch(changed.patch, anchor3.line);
     if (nextLine === null)
       continue;
-    resolved.push({ ...anchor3, path: nextPath, line: nextLine });
+    resolved.push({ ...baseAnchor, path: nextPath, line: nextLine });
   }
   return resolved;
 }
@@ -199053,6 +199061,12 @@ async function deduplicateFindings(client, { owner, repo, pull_number, headSha, 
       foldedQueue.push({ comment, parsedAnchors, index });
     }
   }
+  const legacyPathByFp = /* @__PURE__ */ new Map();
+  for (const finding of findings) {
+    if (finding.side === "RIGHT") {
+      legacyPathByFp.set(computeFindingFingerprint(finding), finding.path);
+    }
+  }
   foldedQueue.sort((a, b) => b.comment.id - a.comment.id || b.index - a.index);
   for (const { comment, parsedAnchors } of foldedQueue) {
     const resolvedAnchors = await resolveFoldedAnchorsForComment(comment, parsedAnchors, {
@@ -199060,7 +199074,8 @@ async function deduplicateFindings(client, { owner, repo, pull_number, headSha, 
       owner,
       repo,
       headSha,
-      compareCache
+      compareCache,
+      legacyPathByFp
     });
     for (const anchor3 of resolvedAnchors) {
       const byFp = foldedAnchorsByFp.get(anchor3.fingerprint) ?? [];
@@ -199080,7 +199095,7 @@ async function deduplicateFindings(client, { owner, repo, pull_number, headSha, 
   for (const finding of findings) {
     const findingFingerprint = computeFindingFingerprint(finding);
     const alreadyFoldedByFp = (foldedAnchorsByFp.get(findingFingerprint) ?? []).some((anchor3) => Math.abs(anchor3.line - finding.line) <= DISCLOSED_LINE_WINDOW && (!anchor3.side || anchor3.side === finding.side) && (!anchor3.path || anchor3.path === finding.path));
-    const alreadyFoldedByTitle = (foldedAnchorsByPath.get(finding.path) ?? []).some((anchor3) => Math.abs(anchor3.line - finding.line) <= DISCLOSED_LINE_WINDOW && (!anchor3.side || anchor3.side === finding.side) && Boolean(anchor3.normalizedTitle) && areTitlesSimilar(anchor3.normalizedTitle, finding.title));
+    const alreadyFoldedByTitle = (foldedAnchorsByPath.get(finding.path) ?? []).some((anchor3) => Math.abs(anchor3.line - finding.line) <= DISCLOSED_LINE_WINDOW && (!anchor3.side || anchor3.side === finding.side) && Boolean(anchor3.normalizedTitle) && isFoldedTitleMatch(anchor3.normalizedTitle, finding.title, anchor3.line === finding.line));
     if (alreadyFoldedByFp || alreadyFoldedByTitle) {
       dropped.push(finding);
       continue;
@@ -199145,6 +199160,25 @@ function lineDistance(line, range) {
   if (line > range.end)
     return line - range.end;
   return 0;
+}
+function isFoldedTitleMatch(anchorNormTitle, findingTitle, sameLine) {
+  const normFinding = normalizeTitle2(findingTitle);
+  if (!anchorNormTitle || !normFinding)
+    return false;
+  if (anchorNormTitle === normFinding)
+    return true;
+  if (!areTitlesSimilar(anchorNormTitle, normFinding))
+    return false;
+  if (sameLine)
+    return true;
+  const wordsA = new Set(anchorNormTitle.split(" ").filter(Boolean));
+  const wordsB = new Set(normFinding.split(" ").filter(Boolean));
+  const [smaller, larger] = wordsA.size <= wordsB.size ? [wordsA, wordsB] : [wordsB, wordsA];
+  for (const word of smaller) {
+    if (!larger.has(word))
+      return false;
+  }
+  return true;
 }
 
 var LABELS_AR = {
