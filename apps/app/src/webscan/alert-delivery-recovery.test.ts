@@ -369,4 +369,46 @@ describe('durable alert recovery across timeouts, restarts, and deletions (Task 
       await db.close();
     }
   });
+
+  it('does not create a pending issue after its findings are fixed and frees the scan budget for active findings', async () => {
+    const ctx = await setupDeliverySite({ hostname: 'recheck.example' });
+    const { db, store, site, scan } = ctx;
+    try {
+      await seedDeliveryAdmin(db);
+      const makeUpdate = (k: string, ik: string, severity: 'critical' | 'high', state: 'outstanding' | 'fixed', comparison: 'New' | 'Unchanged' | 'Fixed') => ({
+        state,
+        finding: { ...occurrenceFinding({ occurrenceKey: k, issueKey: ik, evidenceHash: k, comparison, evidence: {} }), severity },
+      });
+      await store.recordScanOutcome('worker', {
+        scanId: scan.id, siteId: site.id, status: 'completed', requests: 5, pages: 1, durationMs: 30, findings: [], coverage: [],
+        updates: [makeUpdate('occ-1', 'issue-1', 'critical', 'outstanding', 'New'), makeUpdate('occ-2', 'issue-2', 'high', 'outstanding', 'New')],
+      });
+
+      const api = happyApi();
+      const failOnce = vi.spyOn(api, 'createIssue').mockImplementationOnce(async () => {
+        throw new GitHubTargetApiError('timeout');
+      });
+      await runScheduled(ctx, scan.id, 'worker:fail1', api);
+      failOnce.mockRestore();
+      expect(api.issues).toHaveLength(0);
+
+      const s2 = await store.enqueueScheduledScan('worker:tick', { siteId: site.id, scheduledFor: new Date('2026-12-09T04:00:00.000Z') });
+      await store.recordScanOutcome('worker', {
+        scanId: s2.id, siteId: site.id, status: 'completed', requests: 5, pages: 1, durationMs: 25, findings: [], coverage: [],
+        updates: [makeUpdate('occ-1', 'issue-1', 'critical', 'fixed', 'Fixed'), makeUpdate('occ-2', 'issue-2', 'high', 'outstanding', 'Unchanged')],
+      });
+      await runScheduled(ctx, s2.id, 'worker:recheck', api);
+
+      expect(api.issues).toHaveLength(1);
+      expect(api.issues[0]!.body).toContain('- Critical: 0');
+      expect(api.issues[0]!.body).toContain('- High: 1');
+      const ep1 = (await store.getSite(site.id))!.alertEpisodes.find((e) => e.issueKey === 'issue-1');
+      expect(ep1).toMatchObject({ resolved: true, issueRequested: false, issueState: 'none' });
+      expect(ep1?.outcome).toBeUndefined();
+      const row1 = (await store.listAlerts(site.id)).find((a) => a.issueKey === 'issue-1');
+      expect(row1).toMatchObject({ deliveryState: 'closed', issueNumber: null });
+    } finally {
+      await db.close();
+    }
+  });
 });

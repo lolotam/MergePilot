@@ -199,11 +199,10 @@ export async function deliverCompletedScanAlerts(
       alertMinSeverity: settings.alertMinSeverity,
       alertMinValidation: settings.alertMinValidation,
     },
-    episodes: scoped.site.alertEpisodes,
+    episodes: prep.episodes,
     occurrences,
     exceptions,
     issueStates,
-    openIssueBudget: Math.max(0, 1 - prep.createdIssues),
   });
 
   const episodeByKey = new Map(evaluation.episodes.map((item) => [item.episodeKey, item]));
@@ -219,7 +218,10 @@ export async function deliverCompletedScanAlerts(
     const ep = episodeByKey.get(action.episodeKey);
     const issueRow = prep.alertsByMarker.get(action.issueMarker);
     const isReplacement =
-      (action.kind === 'open-issue' && prep.observed.get(action.episodeKey) === 'missing') ||
+      (action.kind === 'open-issue' &&
+        (prep.observed.get(action.episodeKey) === 'missing' ||
+          prep.uncreatedIssueMarkers.has(action.deliveryMarker) ||
+          (issueRow !== undefined && issueRow.issueNumber === null))) ||
       (scoped.staleMarkers.has(action.deliveryMarker) && !prep.alertsByMarker.has(action.deliveryMarker));
     reservations.push({
       siteId: site.id,
@@ -237,6 +239,30 @@ export async function deliverCompletedScanAlerts(
       occurrenceKeys: ep?.occurrenceKeys ?? [],
       lastDeliveredAt: null,
       ...(isReplacement ? { allowReplacement: true } : {}),
+    });
+  }
+
+  const reservedMarkers = new Set(reservations.map((item) => item.deliveryMarker));
+  for (const marker of prep.uncreatedIssueMarkers) {
+    if (reservedMarkers.has(marker)) continue;
+    const staleRow = prep.alertsByMarker.get(marker);
+    if (staleRow === undefined) continue;
+    reservations.push({
+      siteId: staleRow.siteId,
+      issueKey: staleRow.issueKey,
+      episodeKey: staleRow.episodeKey,
+      repositoryId: site.repository.repositoryId,
+      installationId: site.repository.installationId,
+      githubAccountId: site.repository.githubAccountId,
+      issueNumber: null,
+      actionKind: staleRow.actionKind ?? 'open-issue',
+      payload: staleRow.payload,
+      deliveryMarker: staleRow.deliveryMarker,
+      deliveryState: 'closed',
+      issueState: 'closed',
+      occurrenceKeys: staleRow.occurrenceKeys,
+      lastDeliveredAt: null,
+      allowReplacement: true,
     });
   }
 

@@ -99,18 +99,20 @@ export async function reconcileAndObserve(
 ): Promise<
   | {
       ok: true;
+      episodes: WebScanAlertEpisode[];
       observed: Map<string, AlertIssueState>;
       failedIssueMarkers: Set<string>;
+      uncreatedIssueMarkers: Set<string>;
       alertsByMarker: Map<string, WebScanAlert>;
-      createdIssues: number;
     }
   | { ok: false; reason: string }
 > {
   const expectedRepo = site.repository!;
   const alertsByMarker = mapByMarker(alerts);
+  const episodes: WebScanAlertEpisode[] = [];
   const observed = new Map<string, AlertIssueState>();
   const failedIssueMarkers = new Set<string>();
-  let createdIssues = 0;
+  const uncreatedIssueMarkers = new Set<string>();
 
   for (const episode of site.alertEpisodes) {
     const issueMarker = deliveryMarker(episode, 'issue');
@@ -128,17 +130,20 @@ export async function reconcileAndObserve(
         expectedRepo,
         row.payload,
         alertsByMarker,
-        { allowCreate: createdIssues < 1 },
+        { allowCreate: false },
       );
       if (retry.status === 'refused') return { ok: false, reason: retry.reason };
       if (retry.status === 'delivered') {
-        if (retry.created) createdIssues += 1;
         observed.set(episode.episodeKey, retry.issue.state);
+        episodes.push(episode);
       } else if (retry.status === 'deferred') {
-        observed.set(episode.episodeKey, episode.issueState === 'unknown' ? 'unknown' : 'none');
+        uncreatedIssueMarkers.add(issueMarker);
+        observed.set(episode.episodeKey, 'none');
+        episodes.push({ ...episode, state: 'open', issueState: 'none', issueRequested: false });
       } else {
         failedIssueMarkers.add(issueMarker);
         observed.set(episode.episodeKey, 'unknown');
+        episodes.push(episode);
       }
       continue;
     }
@@ -148,6 +153,7 @@ export async function reconcileAndObserve(
       observed.set(episode.episodeKey, state);
       if (state === 'unknown') failedIssueMarkers.add(issueMarker);
     }
+    episodes.push(episode);
   }
 
   for (const row of alerts) {
@@ -171,5 +177,12 @@ export async function reconcileAndObserve(
     if (retry.status === 'refused') return { ok: false, reason: retry.reason };
   }
 
-  return { ok: true, observed, failedIssueMarkers, alertsByMarker, createdIssues };
+  return {
+    ok: true,
+    episodes,
+    observed,
+    failedIssueMarkers,
+    uncreatedIssueMarkers,
+    alertsByMarker,
+  };
 }
