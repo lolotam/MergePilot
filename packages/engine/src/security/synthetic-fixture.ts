@@ -177,7 +177,6 @@ function isSyntheticPem(rawValue: string): boolean {
     return true;
   }
   return (
-    /(.)\1{11,}/.test(compact) ||
     /^(.{1,4})\1{3,}$/.test(compact) ||
     isStructuredSyntheticValue(compact, /^[A-Za-z0-9_-]+$/, /[0-9_-]+/, VENDOR_SYNTHETIC_WORDS)
   );
@@ -185,6 +184,7 @@ function isSyntheticPem(rawValue: string): boolean {
 
 function isSyntheticGeneric(rawValue: string): boolean {
   const trimmed = rawValue.trim();
+  if (/^\d+$/.test(trimmed)) return false;
   if (
     ANGLE_PLACEHOLDER_RE.test(trimmed) ||
     ENV_PLACEHOLDER_RE.test(trimmed) ||
@@ -196,7 +196,7 @@ function isSyntheticGeneric(rawValue: string): boolean {
     const staticText = stripSafeTemplateExpressions(trimmed);
     if (staticText !== null) {
       const bare = staticText.replace(/^\s*(?:Bearer|Basic)\s+/i, '');
-      if (!/[A-Za-z]/.test(bare) && bare.length <= 8) return true;
+      if (!/[A-Za-z]/.test(bare) && !/\d{5,}/.test(bare) && bare.length <= 8) return true;
     }
   }
   if (trimmed.length <= 24 && /^[a-z]+(?:\s+[a-z]+){1,2}$/i.test(trimmed)) {
@@ -206,8 +206,10 @@ function isSyntheticGeneric(rawValue: string): boolean {
     }
   }
   if (/^([A-Za-z*#_-])\1{7,}$/.test(trimmed)) return true;
-  if (!/^\d+$/.test(trimmed) && /^(.{1,4})\1{3,}$/.test(trimmed)) return true;
-  if (ascendingRunCoverage(trimmed, 8) >= Math.max(8, Math.ceil(trimmed.length * 0.75))) return true;
+  if (/[A-Za-z]/.test(trimmed)) {
+    if (/^(.{1,4})\1{3,}$/.test(trimmed)) return true;
+    if (ascendingRunCoverage(trimmed, 8) >= Math.max(8, Math.ceil(trimmed.length * 0.75))) return true;
+  }
   return isStructuredSyntheticValue(trimmed, SIMPLE_GENERIC_SHAPE_RE, /[0-9_.:/-]+/, GENERIC_SYNTHETIC_WORDS);
 }
 
@@ -223,7 +225,7 @@ export function isSyntheticSecretFixture(kind: string, rawValue: string): boolea
   const body = rawValue.replace(KNOWN_PREFIX_RE, '');
   if (!body) return false;
   if (kind === 'aws' && body.endsWith('EXAMPLE')) return true;
-  if (/(.)\1{11,}/.test(body) || /^(.{1,4})\1{3,}$/.test(body)) return true;
-  if (ascendingRunCoverage(body, 8) >= Math.max(8, Math.ceil(body.length * 0.6))) return true;
+  if (/^(.{1,4})\1{3,}$/.test(body)) return true;
+  if (ascendingRunCoverage(body, 8) >= Math.max(8, Math.ceil(body.length * 0.75))) return true;
   return isStructuredSyntheticValue(body, /^[A-Za-z0-9_-]+$/, /[0-9_-]+/, VENDOR_SYNTHETIC_WORDS);
 }

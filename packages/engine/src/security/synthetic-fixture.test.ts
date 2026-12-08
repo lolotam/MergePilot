@@ -226,5 +226,28 @@ describe('synthetic fixture detection and placeholder redaction (B26 / B12)', ()
       [],
     );
     expect(cleanStructured.securityFindings).toEqual([]);
+
+    const weakNum8 = ['1234', '5678'].join('');
+    const weakNum10 = ['1234', '567890'].join('');
+    const weakDashNum = ['1234', '5678'].join('-');
+    const tplNumeric = `\${user}${weakNum8}`;
+    const pemWithZeroRun = `${pemStart}\n${'MIIBVgIBADANBg' + 'A'.repeat(14) + 'kqhkiG9w0BAQEFAASCAUAwggE8AgEAAkEAq7x9'}\n${pemEnd}`;
+
+    for (const weak of [weakNum8, weakNum10, weakDashNum, tplNumeric]) {
+      expect(isSyntheticSecretFixture('generic', weak)).toBe(false);
+    }
+    expect(isSyntheticSecretFixture('pem', pemWithZeroRun)).toBe(false);
+    expect(isSyntheticSecretFixture('generic', '0123456789abcdef')).toBe(true);
+
+    const weakPatch = [
+      '@@ -1,0 +1,7 @@',
+      `+${keyWord('pass', 'word')} = "${weakNum8}"`,
+      `+${keyWord('pass', 'word')} = "${weakNum10}"`,
+      `+${keyWord('pass', 'word')} = "${weakDashNum}"`,
+      `+${keyWord('pass', 'word')} = \`${tplNumeric}\``,
+      ...pemWithZeroRun.split('\n').map((l) => `+${l}`),
+    ].join('\n');
+    const weakResult = redactPatches([{ path: 'src/auth.test.ts', patch: weakPatch }], []);
+    expect(weakResult.securityFindings).toHaveLength(5);
   });
 });
