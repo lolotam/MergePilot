@@ -8,34 +8,37 @@ import { isNonSecretGenericValue, isSyntheticSecretFixture, isTestOrFixturePath 
 const keyWord = (a: string, b = '') => `${a}${b}`;
 
 describe('synthetic fixture detection and placeholder redaction (B26 / B12)', () => {
-  it('skips dynamic template interpolations and placeholders without weakening static literals', () => {
-    const dynamicTpl = `${keyWord('legacy', 'Token')} = \`\${computeHash(item)}@50\``;
-    const authHeader = `${keyWord('auth', 'Token')} = \`Bearer \${sessionVal}\``;
-    const angle = `${keyWord('api_', 'key')}: "<YOUR_API_KEY>"`;
-    const envVar = `${keyWord('sec', 'ret')}: "\${API_TOKEN}"`;
-    const masked = `${keyWord('pass', 'word')} = "************"`;
-    const prior = `${keyWord('tok', 'en')} = "[REDACTED:generic#1]"`;
+  it('keeps redactSecrets strict while skipping only exact markers and scheme-only dynamic templates', () => {
+    const schemeAuth = `${keyWord('auth', 'Token')} = \`Bearer \${sessionVal}\``;
+    const bareInterp = `${keyWord('dyn', 'Token')} = \`\${sessionVal}\``;
+    const exactMarker = `${keyWord('tok', 'en')} = "[REDACTED:generic#1]"`;
 
-    for (const sample of [dynamicTpl, authHeader, angle, envVar, masked, prior]) {
+    for (const sample of [schemeAuth, bareInterp, exactMarker]) {
       expect(redactSecrets(sample)).toEqual({ text: sample, found: [] });
     }
 
-    const staticTpl = `${keyWord('tok', 'en')} = \`${['super', 'Secret', 'Static', 'Val'].join('')}_\${id}\``;
-    const red = redactSecrets(staticTpl);
-    expect(red.text).toBe(`${keyWord('tok', 'en')} = \`[REDACTED:generic]\``);
-    expect(red.found).toEqual([{ kind: 'generic', line: 1 }]);
-    expect(isNonSecretGenericValue('$GITHUB_TOKEN', '"')).toBe(true);
-
-    // Fallback/ternary/quoted expressions inside template literals MUST still be redacted.
-    const fallbackVal = ['hardcoded', 'Fallback', '99'].join('');
-    const envWithFallback = `${keyWord('tok', 'en')} = \`\${process.env.TOKEN ?? "${fallbackVal}"}\``;
-    expect(redactSecrets(envWithFallback).text).toBe(`${keyWord('tok', 'en')} = \`[REDACTED:generic]\``);
-
-    const ternaryLit = `${keyWord('tok', 'en')} = \`\${cond ? '${fallbackVal}' : 'altSecret88'}\``;
-    expect(redactSecrets(ternaryLit).text).toBe(`${keyWord('tok', 'en')} = \`[REDACTED:generic]\``);
-
-    const shellDefault = `${keyWord('sec', 'ret')} = "\${API_TOKEN:-${fallbackVal}}"`;
-    expect(redactSecrets(shellDefault).text).toBe(`${keyWord('sec', 'ret')} = "[REDACTED:generic]"`);
+    // Weak shapes, short template literals, and fake markers MUST still be redacted everywhere.
+    const mustRedactSamples = [
+      `${keyWord('pass', 'word')} = "00000000"`,
+      `${keyWord('pass', 'word')} = \`p@ss-w0rd!\${id}\``,
+      `${keyWord('sec', 'ret')} = \`\${env}_s3cr3t\``,
+      `${keyWord('tok', 'en')} = "\${process.env.TOKEN ?? '${['hardcoded', 'Fallback', '99'].join('')}'}"`,
+      `${keyWord('tok', 'en')} = \`\${process.env.TOKEN ?? "${['hardcoded', 'Fallback', '99'].join('')}"}\``,
+      `${keyWord('pass', 'wd')} = "\${API_TOKEN:-${['hardcoded', 'Default', '99'].join('')}}"`,
+      `${keyWord('pass', 'wd')} = "$UP3RS3CRET"`,
+      `${keyWord('pass', 'wd')} = "$SECRETPASS1"`,
+      `${keyWord('api_', 'key')}: "<Passw0rd123>"`,
+      `${keyWord('tok', 'en')} = "[REDACTED:hunter2hunter2]"`,
+      `${keyWord('api_', 'key')}: "<YOUR_API_KEY>"`,
+      `${keyWord('sec', 'ret')}: "\${API_TOKEN}"`,
+      `${keyWord('gh_', 'token')}: "$GITHUB_TOKEN"`,
+      `${keyWord('pass', 'word')} = "************"`,
+    ];
+    for (const sample of mustRedactSamples) {
+      expect(redactSecrets(sample).found).toEqual([{ kind: 'generic', line: 1 }]);
+    }
+    expect(isNonSecretGenericValue('[REDACTED:generic#1]', '"')).toBe(true);
+    expect(isNonSecretGenericValue('00000000', '"')).toBe(false);
   });
 
   it('numbers distinct generic redactions consistently across patches and repository context', () => {
@@ -74,8 +77,28 @@ describe('synthetic fixture detection and placeholder redaction (B26 / B12)', ()
     expect(defaultSingle.text).toBe(`${keyWord('pass', 'word')} = "[REDACTED:generic]"`);
   });
 
-  it('suppresses noisy findings on synthetic test fixtures while keeping real or known test secrets', () => {
+  it('recognizes canonical JS/TS/Python/Go/e2e test paths and suppresses only clear synthetic fixtures', () => {
+    for (const p of [
+      'apps/app/src/server/logging.test.ts',
+      'src/__tests__/auth.ts',
+      'src/foo.fixtures.ts',
+      'e2e/login.spec.ts',
+      'e2e/setup.ts',
+      'pkg/test_auth.py',
+      'pkg/auth_test.py',
+      'cmd/server_test.go',
+      'tests/conftest.py',
+    ]) {
+      expect(isTestOrFixturePath(p)).toBe(true);
+    }
+    expect(isTestOrFixturePath('src/config.ts')).toBe(false);
+
     const proseAssign = `${keyWord('tok', 'en')}: "${['private', 'token'].join(' ')}"`;
+    const testingAssign = `${keyWord('api_', 'token')}: "${['my', 'testing', 'token'].join('-')}"`;
+    const tplAssign = `${keyWord('ref', 'Token')} = \`\${computeHash(item)}@50\``;
+    const angleAssign = `${keyWord('api_', 'key')}: "<YOUR_API_KEY>"`;
+    const envAssign = `${keyWord('sec', 'ret')}: "$GITHUB_TOKEN"`;
+    const maskAssign = `${keyWord('pass', 'wd')} = "************"`;
     const fakeAnth = `${keyWord('k', '1')} = "${['sk', 'ant', 'api03', 'testFakeKey1234567890'].join('-')}"`;
     const seqGh = `${keyWord('k', '2')} = "${['ghp', '0123456789abcdefghijklmn'].join('_')}"`;
     const repGh = `${keyWord('k', '3')} = "${'ghp_' + 'a'.repeat(24)}"`;
@@ -85,8 +108,13 @@ describe('synthetic fixture detection and placeholder redaction (B26 / B12)', ()
     const fakePem = `${pemStart}\nshortFake\n${pemEnd}`;
 
     const synthPatch = [
-      '@@ -1,0 +1,8 @@',
+      '@@ -1,0 +1,12 @@',
       `+${proseAssign}`,
+      `+${testingAssign}`,
+      `+${tplAssign}`,
+      `+${angleAssign}`,
+      `+${envAssign}`,
+      `+${maskAssign}`,
       `+${fakeAnth}`,
       `+${seqGh}`,
       `+${repGh}`,
@@ -94,36 +122,51 @@ describe('synthetic fixture detection and placeholder redaction (B26 / B12)', ()
       ...fakePem.split('\n').map((l) => `+${l}`),
     ].join('\n');
 
-    expect(isTestOrFixturePath('apps/app/src/server/logging.test.ts')).toBe(true);
-    expect(isTestOrFixturePath('src/__tests__/auth.ts')).toBe(true);
-    expect(isTestOrFixturePath('src/foo.fixtures.ts')).toBe(true);
-    expect(isTestOrFixturePath('src/config.ts')).toBe(false);
-
-    const synthResult = redactPatches([{ path: 'apps/app/src/server/logging.test.ts', patch: synthPatch }], []);
+    const synthResult = redactPatches([{ path: 'pkg/test_logging.py', patch: synthPatch }], []);
     expect(synthResult.securityFindings).toEqual([]);
     expect(synthResult.files[0]!.patch).toContain('[REDACTED:generic#1]');
+    expect(synthResult.files[0]!.patch).toContain('[REDACTED:generic#6]');
     expect(synthResult.files[0]!.patch).toContain('[REDACTED:anthropic]');
     expect(synthResult.files[0]!.patch).toContain('[REDACTED:github]');
     expect(synthResult.files[0]!.patch).toContain('[REDACTED:aws]');
     expect(synthResult.files[0]!.patch).toContain('[REDACTED:pem]');
 
-    // Same synthetic lines in non-test code still raise findings.
+    // Same synthetic lines in production code remain flagged.
     const prodResult = redactPatches([{ path: 'src/config.ts', patch: synthPatch }], []);
-    expect(prodResult.securityFindings.length).toBeGreaterThanOrEqual(5);
+    expect(prodResult.securityFindings.length).toBeGreaterThanOrEqual(10);
 
-    // Real-looking random keys (including substring noise like 9xK2mTeSt7 / abctestdef), valid PEM patches, and known workspace secrets STILL raise findings.
+    // Real/suspicious secrets in test paths STILL emit `Secret detected in patch`!
     const realRandGh = ['ghp', 'R8nK3vMp9Qx2Lw7Zt4Jc6Hb1'].join('_');
+    const mixedTestGh = ['ghp', 'test', 'R8nK3vMp9Qx2Lw7Zt4Jc6Hb1'].join('_');
     const mixedCaseNoiseGh = ['ghp', '9xK2mTeSt7pQ4vLw8nR3cJ6hB1'].join('_');
     const midLowerNoiseGh = ['ghp', 'abctestdef9pQ4vLw8nR3cJ6h'].join('_');
+    const passphraseLine = `${keyWord('pass', 'word')} = "${['correct', 'horse', 'battery', 'staple'].join(' ')}"`;
+    const zeroPassLine = `${keyWord('pass', 'word')} = "00000000"`;
     const realPemBody = 'MIIBVgIBADANBgkqhkiG9w0BAQEFAASCAUAwggE8AgEAAkEAq7x9Z2rK8wLp5nM3';
-    const realPemDiff = `+const g = "${realRandGh}"\n+const w = "cred"\n+const m = "${mixedCaseNoiseGh}"\n+const l = "${midLowerNoiseGh}"\n+${pemStart}\n+${realPemBody}\n+${pemEnd}`;
+    const escapedOneLinePem = `"${pemStart}\\n${realPemBody}\\n${pemEnd}"`;
     const wsCred = ['wsReal', 'Opaque', 'Cred4421'].join('');
-    const realInTest = `@@ -1,0 +1,7 @@\n${realPemDiff.replace('"cred"', `"${wsCred}"`)}`;
+
+    const realInTest = [
+      '@@ -1,0 +1,11 @@',
+      `+const g = "${realRandGh}"`,
+      `+const gt = "${mixedTestGh}"`,
+      `+const gm = "${mixedCaseNoiseGh}"`,
+      `+const gl = "${midLowerNoiseGh}"`,
+      `+${passphraseLine}`,
+      `+${zeroPassLine}`,
+      `+${pemStart}`,
+      `+${realPemBody}`,
+      `+${pemEnd}`,
+      `+const escapedPem = ${escapedOneLinePem}`,
+      `+const w = "${wsCred}"`,
+    ].join('\n');
+
     const realResult = redactPatches(
       [{ path: 'src/auth.test.ts', patch: realInTest }],
       [new Secret(wsCred)],
     );
-    expect(realResult.securityFindings).toHaveLength(5);
+    expect(realResult.securityFindings).toHaveLength(9);
     expect(isSyntheticSecretFixture('known', wsCred)).toBe(false);
+    expect(isSyntheticSecretFixture('pem', 'unparseable-raw-pem')).toBe(false);
   });
 });

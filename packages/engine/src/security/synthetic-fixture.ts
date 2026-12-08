@@ -1,16 +1,25 @@
 const TEST_PATH_RE =
-  /(?:^|\/)(?:__tests__|__mocks__|__fixtures__|test|tests|fixtures)\/|\.(?:test|spec|fixtures?)\.[cm]?[jt]sx?$/i;
-const REDACTED_MARKER_RE = /^\[REDACTED(?::[^\]]+)?\]$/i;
-const STAR_REDACTED_RE = /^\*{3,}REDACTED\*{3,}$/i;
-const ANGLE_PLACEHOLDER_RE = /^<[A-Za-z0-9_.:-]+>$/;
-const ENV_PLACEHOLDER_RE =
-  /^(?:\$\{[A-Za-z_][A-Za-z0-9_.]*\}|\$[A-Z][A-Z0-9_]{2,}|\{\{\s*[A-Za-z_][A-Za-z0-9_.]*\s*\}\})$/;
-const MASK_RUN_RE = /^([*xX0#._-])\1{7,}$/;
+  /(?:^|\/)(?:__tests__|__mocks__|__fixtures__|test|tests|e2e|spec|specs|testdata|fixtures)\/|(?:\.(?:test|spec|fixtures?)\.[^./]+$|\/test_[^/]+\.py$|^test_[^/]+\.py$|_test\.(?:py|go|rs)$|(?:^|\/)conftest\.py$)/i;
+const EXACT_REDACTED_MARKER_RE =
+  /^\[REDACTED(?::(?:known|anthropic|openai|google|github|aws|pem|generic(?:#\d{1,3})?|entropy(?:#\d{1,3})?))?\]$/;
+const SCHEME_ONLY_STATIC_RE = /^\s*(?:(?:Bearer|Basic)\s+)?$/i;
 const SAFE_TEMPLATE_EXPR_RE =
   /^\s*[A-Za-z_$][A-Za-z0-9_$.]*(?:\(\s*(?:[A-Za-z_$][A-Za-z0-9_$.]*(?:\s*,\s*[A-Za-z_$][A-Za-z0-9_$.]*)*)?\s*\))?\s*$/;
+const ANGLE_PLACEHOLDER_RE = /^<[A-Z][A-Z0-9_]{2,}>$/;
+const ENV_PLACEHOLDER_RE =
+  /^(?:\$\{[A-Za-z_][A-Za-z0-9_.]*\}|\$[A-Z][A-Z0-9]*_[A-Z0-9_]+|\{\{\s*[A-Za-z_][A-Za-z0-9_.]*\s*\}\})$/;
+const MASK_RUN_RE = /^([*#xX-])\1{7,}$/;
+// Longer alternatives precede prefixes (`testing` before `test`, plurals before singulars).
 const FIXTURE_TOKEN_RE =
-  /(test|testing|fake|mock|dummy|sample|example|placeholder|fixture|invalid|malformed|expired|revoked|synthetic)/gi;
-const PLAIN_PROSE_RE = /^[a-z]+(?:\s+[a-z]+)+$/i;
+  /(testing|test|placeholders|placeholder|examples|example|fixtures|fixture|samples|sample|dummies|dummy|fakes|fake|mocks|mock|invalid|malformed|expired|revoked|synthetic)/gi;
+const VENDOR_SYNTHETIC_BODY_RE =
+  /^(?:(?:testing|test|fakes?|mocks?|dumm(?:y|ies)|samples?|examples?|placeholders?|fixtures?|invalid|malformed|expired|revoked|synthetic|keys?|tokens?|secrets?|passwords?|creds?|values?|users?|admins?|auth|api)[_-]*|[0-9]+)+$/i;
+const GENERIC_LABEL_WORDS = new Set([
+  'token', 'secret', 'password', 'passwd', 'key', 'apikey', 'credential', 'value',
+  'dummy', 'fake', 'mock', 'test', 'testing', 'sample', 'example', 'placeholder',
+  'fixture', 'raw', 'private',
+]);
+const SIMPLE_GENERIC_SHAPE_RE = /^[A-Za-z0-9_.:/-]+$/;
 const PEM_INNER_RE = /^-----BEGIN [A-Z0-9_ -]*PRIVATE KEY-----([\s\S]*?)[+ -]?-----END [A-Z0-9_ -]*PRIVATE KEY-----$/;
 const KNOWN_PREFIX_RE = /^(?:sk-ant-(?:api\d+-|oat\d+-)?|sk-proj-|sk-|AIza(?:Sy)?|(?:gh[posu]|github_pat)_|AKIA)/;
 const ALPHANUM_SEQUENCE = '0123456789abcdefghijklmnopqrstuvwxyz';
@@ -64,56 +73,95 @@ function hasFixtureKeyword(rawValue: string): boolean {
   return false;
 }
 
-function hasAscendingRun(value: string, minRun: number): boolean {
+function ascendingRunCoverage(value: string, minRun: number): number {
   const lower = value.toLowerCase();
-  for (let i = 0; i <= lower.length - minRun; i++) {
-    if (ALPHANUM_SEQUENCE.includes(lower.slice(i, i + minRun))) return true;
+  let covered = 0;
+  let i = 0;
+  while (i <= lower.length - minRun) {
+    if (!ALPHANUM_SEQUENCE.includes(lower.slice(i, i + minRun))) {
+      i++;
+      continue;
+    }
+    let len = minRun;
+    while (i + len < lower.length && ALPHANUM_SEQUENCE.includes(lower.slice(i, i + len + 1))) {
+      len++;
+    }
+    covered += len;
+    i += len;
+  }
+  return covered;
+}
+
+/**
+ * Exempts only exact MergePilot `[REDACTED...]` markers and dynamic template expressions whose
+ * static text is empty or solely an auth scheme (`Bearer`/`Basic`), keeping real values redacted.
+ */
+export function isNonSecretGenericValue(val: string, quote: string): boolean {
+  const trimmed = val.trim();
+  if (EXACT_REDACTED_MARKER_RE.test(trimmed)) return true;
+  if (quote === '`' && val.includes('${')) {
+    const staticText = stripSafeTemplateExpressions(val);
+    if (staticText !== null && SCHEME_ONLY_STATIC_RE.test(staticText)) return true;
   }
   return false;
 }
 
-/** True when a quoted generic assignment holds only safe identifiers or placeholders, never a secret. */
-export function isNonSecretGenericValue(val: string, quote: string): boolean {
-  if (quote === '`' && val.includes('${')) {
-    const staticText = stripSafeTemplateExpressions(val);
-    if (staticText === null) return false;
-    const trimmedStatic = staticText.replace(/^\s*(?:Bearer|Basic)\s+/i, '');
-    const staticAlnumCount = (trimmedStatic.match(/[A-Za-z0-9]/g) ?? []).length;
-    if (staticAlnumCount < 8) return true;
-  }
-  const trimmed = val.trim();
-  return (
-    REDACTED_MARKER_RE.test(trimmed) ||
-    STAR_REDACTED_RE.test(trimmed) ||
-    ANGLE_PLACEHOLDER_RE.test(trimmed) ||
-    ENV_PLACEHOLDER_RE.test(trimmed) ||
-    MASK_RUN_RE.test(trimmed)
-  );
-}
-
-/** True when a changed path lives in a test, mock, or fixture directory or filename. */
+/** True when a changed path matches canonical test, mock, spec, e2e, or fixture layouts. */
 export function isTestOrFixturePath(path: string): boolean {
   return TEST_PATH_RE.test(path.replace(/\\/g, '/'));
 }
 
+function isSyntheticPem(rawValue: string): boolean {
+  const inner = PEM_INNER_RE.exec(rawValue.trim())?.[1];
+  if (!inner) return false;
+  const normalized = inner.replace(/\\[rnt]/g, '\n');
+  const compact = normalized
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[+ -]/, '').replace(/^['"`+\s]+|['"`+\s]+$/g, ''))
+    .filter((line) => line && !/^[A-Za-z0-9-]+:\s/.test(line))
+    .join('');
+  if (hasFixtureKeyword(normalized) || normalized.includes('...')) return true;
+  return compact.length < 64 || !/^[A-Za-z0-9+/=]+$/.test(compact);
+}
+
+function isSyntheticGeneric(rawValue: string): boolean {
+  const trimmed = rawValue.trim();
+  if (
+    ANGLE_PLACEHOLDER_RE.test(trimmed) ||
+    ENV_PLACEHOLDER_RE.test(trimmed) ||
+    MASK_RUN_RE.test(trimmed)
+  ) {
+    return true;
+  }
+  if (trimmed.includes('${')) {
+    const staticText = stripSafeTemplateExpressions(trimmed);
+    if (staticText !== null) {
+      const bare = staticText.replace(/^\s*(?:Bearer|Basic)\s+/i, '');
+      if (!/[A-Za-z]/.test(bare) && bare.length <= 8) return true;
+    }
+  }
+  if (trimmed.length <= 24 && /^[a-z]+(?:\s+[a-z]+){1,2}$/i.test(trimmed)) {
+    if (trimmed.toLowerCase().split(/\s+/).some((w) => GENERIC_LABEL_WORDS.has(w))) return true;
+  }
+  if (/^([A-Za-z*#_-])\1{7,}$/.test(trimmed)) return true;
+  if (!/^\d+$/.test(trimmed) && /^(?:(.{1,4})\1{3,})$/.test(trimmed)) return true;
+  if (ascendingRunCoverage(trimmed, 8) >= Math.max(8, Math.ceil(trimmed.length * 0.75))) return true;
+  return hasFixtureKeyword(trimmed) && SIMPLE_GENERIC_SHAPE_RE.test(trimmed);
+}
+
 /**
- * True when a redacted value is clearly synthetic fixture data rather than a real credential;
- * exact workspace `known` secrets are never treated as synthetic.
+ * True only when a redacted value in a test file is unmistakably synthetic fixture data rather than
+ * a live credential or weak numeric secret; `known` workspace secrets are never treated as synthetic.
  */
 export function isSyntheticSecretFixture(kind: string, rawValue: string): boolean {
   if (kind === 'known') return false;
-  if (hasFixtureKeyword(rawValue)) return true;
-  if (kind === 'generic' && PLAIN_PROSE_RE.test(rawValue.trim())) return true;
-  if (kind === 'pem') {
-    const inner = PEM_INNER_RE.exec(rawValue.trim())?.[1];
-    if (!inner) return true;
-    const compact = inner
-      .split(/\r?\n/)
-      .map((line) => line.replace(/^[+ -]/, '').trim())
-      .join('');
-    return compact.length < 44 || !/^[A-Za-z0-9+/=]+$/.test(compact);
-  }
+  if (kind === 'pem') return isSyntheticPem(rawValue);
+  if (kind === 'generic') return isSyntheticGeneric(rawValue);
+
   const body = rawValue.replace(KNOWN_PREFIX_RE, '');
-  if (/(.)\1{7,}/.test(body) || /^(?:(.{1,4})\1{3,})$/.test(body)) return true;
-  return hasAscendingRun(body, 8);
+  if (!body) return false;
+  if (kind === 'aws' && body.endsWith('EXAMPLE')) return true;
+  if (/(.)\1{11,}/.test(body) || /^(?:(.{1,4})\1{3,})$/.test(body)) return true;
+  if (ascendingRunCoverage(body, 8) >= Math.max(8, Math.ceil(body.length * 0.6))) return true;
+  return VENDOR_SYNTHETIC_BODY_RE.test(body) && hasFixtureKeyword(body);
 }
