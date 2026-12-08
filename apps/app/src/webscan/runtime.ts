@@ -1,4 +1,5 @@
 import { WebScanAbortRegistry } from './abort.js';
+import type { WebScanAlertDeliveryDeps } from './alert-delivery.js';
 import type { Queue, Worker } from 'bullmq';
 import type { ConnectionOptions } from 'bullmq';
 import type { Redis } from 'ioredis';
@@ -50,6 +51,8 @@ export interface WebScanRuntimeOptions {
   logger?: WebScanWorkerLogger | undefined;
   /** The progress publisher. */
   events?: WebScanEventPublisher | undefined;
+  /** Durable GitHub alert delivery dependencies (ADR-0052 section 8). */
+  alertDelivery?: WebScanAlertDeliveryDeps | undefined;
   /** The clock. */
   now?: (() => Date) | undefined;
   /** How often the dispatcher publishes the unpublished intents, in milliseconds. */
@@ -140,6 +143,7 @@ export async function startWebScanRuntime(options: WebScanRuntimeOptions): Promi
     now,
     ...(options.logger === undefined ? {} : { logger: options.logger }),
     ...(options.events === undefined ? {} : { events: options.events }),
+    ...(options.alertDelivery === undefined ? {} : { alertDelivery: options.alertDelivery }),
   };
 
   const dispatch = async (): Promise<OutboxDispatchResult> =>

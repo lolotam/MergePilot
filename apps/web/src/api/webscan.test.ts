@@ -210,4 +210,23 @@ describe('the website scan API client', () => {
       status: 409,
     });
   });
+
+  it('approves and revokes an installation for alerts', async () => {
+    const approved = { adminUserId: 'u-admin', installationId: 101, githubAccountId: 55 };
+    const calls = installFetch((call) =>
+      call.method === 'POST'
+        ? jsonResponse({ approvedInstallation: approved })
+        : ({ ok: true, status: 204, json: async () => undefined } as unknown as Response),
+    );
+
+    const res = await webScanApi.approveInstallation({ installationId: 101 });
+    expect(res.approvedInstallation).toEqual(approved);
+    await webScanApi.revokeInstallation(101);
+
+    expect(calls[0]?.url).toBe('/api/admin/web-scan/settings/approved-installations');
+    expect(calls[0]?.method).toBe('POST');
+    expect(calls[0]?.body).toEqual({ installationId: 101 });
+    expect(calls[1]?.url).toBe('/api/admin/web-scan/settings/approved-installations/101');
+    expect(calls[1]?.method).toBe('DELETE');
+  });
 });

@@ -1,5 +1,6 @@
 import { createPrivateKey, sign as cryptoSign } from 'node:crypto';
 import { listUserInstallations } from './user-installations.js';
+import { createGitHubTargetIssueMethods } from './target-issues.js';
 import {
   GitHubTargetApiError,
   type GitHubTargetApi,
@@ -47,7 +48,7 @@ export interface GitHubTargetApiOptions {
 
 /** The status class of an HTTP reply. */
 function statusOf(status: number): GitHubTargetApiStatus {
-  if (status === 404) return 'not_found';
+  if (status === 404 || status === 410) return 'not_found';
   if (status === 401 || status === 403) return 'forbidden';
   if (status >= 500) return 'server_error';
   return 'forbidden';
@@ -251,21 +252,29 @@ export function createGitHubTargetApi(options: GitHubTargetApiOptions): GitHubTa
   const timeoutMs = options.timeoutMs ?? 10_000;
   const now = options.now ?? (() => new Date());
 
-  /** One GitHub call. The reply body is only read when the call succeeded. */
-  async function call(method: 'GET' | 'POST', url: string, token: string): Promise<unknown> {
-    // The credential of the call goes with it, so a url of another origin is
-    // refused before the call leaves this process.
-    assertGitHubOrigin(url);
+  /** One GitHub call with pagination header inspection. */
+  async function request(req: {
+    method: 'GET' | 'POST';
+    url: string;
+    token: string;
+    body?: Record<string, unknown>;
+  }): Promise<{ payload: unknown; nextUrl: string | null }> {
+    assertGitHubOrigin(req.url);
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${req.token}`,
+      'X-GitHub-Api-Version': API_VERSION,
+      'User-Agent': USER_AGENT,
+    };
+    if (req.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
     let response: Response;
     try {
-      response = await fetchFn(url, {
-        method,
-        headers: {
-          Accept: 'application/vnd.github+json',
-          Authorization: `Bearer ${token}`,
-          'X-GitHub-Api-Version': API_VERSION,
-          'User-Agent': USER_AGENT,
-        },
+      response = await fetchFn(req.url, {
+        method: req.method,
+        headers,
+        ...(req.body === undefined ? {} : { body: JSON.stringify(req.body) }),
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
@@ -279,10 +288,15 @@ export function createGitHubTargetApi(options: GitHubTargetApiOptions): GitHubTa
     }
     try {
       const payload: unknown = await response.json();
-      return payload;
+      return { payload, nextUrl: nextLink(response) };
     } catch {
       throw new GitHubTargetApiError('network');
     }
+  }
+
+  /** One GitHub call. The reply body is only read when the call succeeded. */
+  async function call(method: 'GET' | 'POST', url: string, token: string): Promise<unknown> {
+    return (await request({ method, url, token })).payload;
   }
 
   /** The App jwt of every call that acts as the App itself. */
@@ -450,5 +464,10 @@ export function createGitHubTargetApi(options: GitHubTargetApiOptions): GitHubTa
       }
       return repository;
     },
+    ...createGitHubTargetIssueMethods({
+      apiBase: GITHUB_API,
+      installationToken,
+      request,
+    }),
   };
 }

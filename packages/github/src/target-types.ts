@@ -45,8 +45,21 @@ export interface GitHubTargetRepository {
   visibility: 'private' | 'internal' | 'public';
 }
 
+/** One issue on an alert target repository. */
+export interface GitHubTargetIssue {
+  number: number;
+  state: 'open' | 'closed';
+  body: string;
+}
+
+/** One comment on an issue of an alert target repository. */
+export interface GitHubTargetComment {
+  id: number;
+  body: string;
+}
+
 /**
- * The GitHub calls the verification needs. Each one returns plain data.
+ * The GitHub calls the verification and delivery need. Each one returns plain data.
  *
  * Every call throws a `GitHubTargetApiError` when it cannot answer, and it
  * never throws anything else: a token never reaches an error, a log or a
@@ -68,5 +81,42 @@ export interface GitHubTargetApi {
     owner: string,
     name: string,
   ): Promise<GitHubTargetRepository>;
+  /** Reads one issue of a repository (installation token). */
+  getIssue(
+    installationId: number,
+    owner: string,
+    name: string,
+    issueNumber: number,
+  ): Promise<GitHubTargetIssue>;
+  /** Finds one issue in a repository carrying the given delivery marker (installation token). */
+  findIssueByMarker(
+    installationId: number,
+    owner: string,
+    name: string,
+    marker: string,
+  ): Promise<GitHubTargetIssue | null>;
+  /** Opens one issue in a repository (installation token). */
+  createIssue(
+    installationId: number,
+    owner: string,
+    name: string,
+    input: { title: string; body: string },
+  ): Promise<GitHubTargetIssue>;
+  /** Finds one comment on an issue carrying the given delivery marker (installation token). */
+  findIssueCommentByMarker(
+    installationId: number,
+    owner: string,
+    name: string,
+    issueNumber: number,
+    marker: string,
+  ): Promise<GitHubTargetComment | null>;
+  /** Posts one comment on an issue (installation token). */
+  createIssueComment(
+    installationId: number,
+    owner: string,
+    name: string,
+    issueNumber: number,
+    body: string,
+  ): Promise<GitHubTargetComment>;
 }
 

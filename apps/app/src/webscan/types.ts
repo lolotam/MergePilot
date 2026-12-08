@@ -301,6 +301,18 @@ export interface WebScanException {
   revokedBy: string | null;
 }
 
+/** The action kind stored on a durable alert delivery record. */
+export type WebScanAlertActionKind =
+  | 'open-issue'
+  | 'fixed-comment'
+  | 'resolved-by-exception-comment';
+
+/** The safe aggregate publication payload saved on an alert reservation. */
+export interface WebScanAlertPayload {
+  title?: string;
+  body: string;
+}
+
 /** One delivery record of an alert. */
 export interface WebScanAlert {
   id: string;
@@ -311,6 +323,8 @@ export interface WebScanAlert {
   installationId: number;
   githubAccountId: number;
   issueNumber: number | null;
+  actionKind: WebScanAlertActionKind | null;
+  payload: WebScanAlertPayload | null;
   deliveryMarker: string;
   deliveryState: 'pending' | 'sent' | 'unknown' | 'closed';
   issueState: 'open' | 'closed' | 'unknown';

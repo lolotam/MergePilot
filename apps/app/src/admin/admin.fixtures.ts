@@ -50,6 +50,7 @@ export async function createAdminTestDb(): Promise<AdminTestDb> {
     '0019_web_scan.sql',
     '0020_review_progress.sql',
     '0021_main_bot_active.sql',
+    '0022_web_scan_open_by_default.sql',
   ]) {
     await client.exec(readFileSync(join(migrationsDir, file), 'utf-8'));
   }

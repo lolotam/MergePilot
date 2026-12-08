@@ -85,8 +85,15 @@ export const arWebScan = {
   webscanRetentionLabel: 'مدة الاحتفاظ (أيام)',
   webscanRetentionHint: 'من يوم لحد 3650 يوم.',
   webscanApprovedTitle: 'التثبيتات المعتمدة',
-  webscanApprovedDesc: 'كل ربط بيتحقق منه على GitHub قبل ما يتحفظ، فالقائمة دي للعرض فقط.',
+  webscanApprovedDesc:
+    'اعتمد تثبيت تطبيق GitHub (بصلاحية Issues: write) عشان المنصة تتحقق وتفتح تنبيهات في مستودع خاص.',
   webscanReadOnly: 'للعرض فقط',
+  webscanApproveInstallationLabel: 'رقم التثبيت',
+  webscanApproveInstallationAction: 'اعتماد التثبيت',
+  webscanRevokeInstallationAction: 'إلغاء الاعتماد',
+  webscanInstallationApproved: 'تم اعتماد التثبيت',
+  webscanInstallationRevoked: 'تم إلغاء اعتماد التثبيت',
+  webscanInvalidInstallationId: 'أدخل رقم تثبيت صحيح.',
   webscanSettingsSaved: 'تم حفظ الإعدادات',
   webscanSettingsSaveFailed: 'لم يتم حفظ الإعدادات: {message}',
   webscanNothingToSave: 'مفيش حاجة تتسجل.',
@@ -133,7 +140,10 @@ export const arWebScan = {
   webscanBaseUrlHint: 'رابط http أو https، من غير بيانات دخول ولا استعلام ولا جزء.',
   webscanRepositoryLabel: 'المستودع المرتبط',
   webscanRepositoryHint:
-    'ربط المستودع بييجي مع خطوة التنبيهات، وبيتحقق منه على GitHub، فالمجال ده للعرض فقط دلوقتي.',
+    'اسم الحساب واسم المستودع الخاص على GitHub لفتح تنبيهات الفحص (بيتم التحقق منه على GitHub).',
+  webscanInvalidRepository:
+    'اكتب اسم الحساب واسم المستودع بشكل صحيح، أو سيب الخانتين فاضيين.',
+  webscanAlertUnknownBadge: 'حالة التنبيه غير معروفة',
   webscanScheduleSection: 'الجدولة',
   webscanScopeSection: 'نطاق الفحص',
   webscanScopeEmptyNote:

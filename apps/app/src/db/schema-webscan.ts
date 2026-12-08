@@ -14,7 +14,9 @@ import {
 } from 'drizzle-orm/pg-core';
 import type { CheckSwitches, CoverageEntry, ScanScope } from '@mergepilot/webscan';
 import type {
+  WebScanAlertActionKind,
   WebScanAlertEpisode,
+  WebScanAlertPayload,
   WebScanApprovedInstallation,
   WebScanSchedule,
 } from '../webscan/types.js';
@@ -22,7 +24,7 @@ import type {
 /**
  * The website security scan tables (ADR-0052).
  *
- * They mirror `apps/app/migrations/0019_web_scan.sql`. None of them is
+ * They mirror `apps/app/migrations/0019_web_scan.sql` and follow-up scanner migrations. None of them is
  * workspace-owned: there is no workspace id and no foreign key to the
  * organization table, so a workspace user route can never reach them.
  *
@@ -34,8 +36,8 @@ export const WEB_SCAN_SETTINGS_ID = '0f1e2d3c-4b5a-4978-8796-a5b4c3d2e1f0';
 
 export const webScanSettings = pgTable('web_scan_settings', {
   id: uuid('id').primaryKey().default(sql`${WEB_SCAN_SETTINGS_ID}::uuid`),
-  paused: boolean('paused').notNull().default(true),
-  alertsEnabled: boolean('alerts_enabled').notNull().default(false),
+  paused: boolean('paused').notNull().default(false),
+  alertsEnabled: boolean('alerts_enabled').notNull().default(true),
   maxRequests: integer('max_requests').notNull().default(500),
   maxPages: integer('max_pages').notNull().default(100),
   maxActiveLinks: integer('max_active_links').notNull().default(30),
@@ -258,6 +260,8 @@ export const webScanAlerts = pgTable(
     installationId: bigint('installation_id', { mode: 'number' }).notNull(),
     githubAccountId: bigint('github_account_id', { mode: 'number' }).notNull(),
     issueNumber: integer('issue_number'),
+    actionKind: text('action_kind').$type<WebScanAlertActionKind | null>(),
+    payload: jsonb('payload').$type<WebScanAlertPayload | null>(),
     deliveryMarker: text('delivery_marker').notNull(),
     deliveryState: text('delivery_state').notNull().default('pending'),
     issueState: text('issue_state').notNull().default('unknown'),

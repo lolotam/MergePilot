@@ -86,8 +86,14 @@ export const enWebScan = {
   webscanRetentionHint: 'Between 1 and 3650 days.',
   webscanApprovedTitle: 'Approved installations',
   webscanApprovedDesc:
-    'Every binding is verified against GitHub before it is saved, so this list is read-only.',
+    'Approve the GitHub App installation (with Issues: write permission) used to verify and open private alert issues.',
   webscanReadOnly: 'Read-only',
+  webscanApproveInstallationLabel: 'Installation ID',
+  webscanApproveInstallationAction: 'Approve installation',
+  webscanRevokeInstallationAction: 'Revoke',
+  webscanInstallationApproved: 'The installation was approved',
+  webscanInstallationRevoked: 'The installation approval was revoked',
+  webscanInvalidInstallationId: 'Enter a valid numeric installation ID.',
   webscanSettingsSaved: 'The settings were saved',
   webscanSettingsSaveFailed: 'The settings were not saved: {message}',
   webscanNothingToSave: 'There is nothing to save.',
@@ -134,7 +140,10 @@ export const enWebScan = {
   webscanBaseUrlHint: 'An http or https origin, without credentials, a query or a fragment.',
   webscanRepositoryLabel: 'Linked repository',
   webscanRepositoryHint:
-    'The repository link arrives with the alert delivery, and it is verified on GitHub, so this field is read-only for now.',
+    'Private GitHub owner and repository name for automated alert issues (verified against GitHub).',
+  webscanInvalidRepository:
+    'Enter both a valid GitHub owner and repository name, or leave both empty.',
+  webscanAlertUnknownBadge: 'Alert status unknown',
   webscanScheduleSection: 'Schedule',
   webscanScopeSection: 'Scan scope',
   webscanScopeEmptyNote:

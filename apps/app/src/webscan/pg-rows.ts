@@ -276,6 +276,8 @@ export function toWebScanAlert(row: AlertRow): WebScanAlert {
     installationId: row.installationId,
     githubAccountId: row.githubAccountId,
     issueNumber: row.issueNumber,
+    actionKind: row.actionKind ?? null,
+    payload: row.payload ?? null,
     deliveryMarker: row.deliveryMarker,
     deliveryState: row.deliveryState as WebScanAlert['deliveryState'],
     issueState: row.issueState as WebScanAlert['issueState'],

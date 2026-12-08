@@ -8,7 +8,9 @@ import type {
 } from '@mergepilot/webscan';
 import type {
   WebScanAlert,
+  WebScanAlertActionKind,
   WebScanAlertEpisode,
+  WebScanAlertPayload,
   WebScanApprovedInstallation,
   WebScanAuditEntry,
   WebScanException,
@@ -252,11 +254,27 @@ export interface UpsertWebScanAlertInput {
   repositoryId: number;
   installationId: number;
   githubAccountId: number;
-  issueNumber?: number | null;
+  issueNumber?: number | null | undefined;
+  actionKind?: WebScanAlertActionKind | null | undefined;
+  payload?: WebScanAlertPayload | null | undefined;
   deliveryMarker: string;
   deliveryState: WebScanAlert['deliveryState'];
   issueState: WebScanAlert['issueState'];
   occurrenceKeys: string[];
+  lastDeliveredAt?: Date | null | undefined;
+  /**
+   * Explicitly permits replacing a confirmed missing issue with a fresh `'pending'`
+   * reservation on the same deterministic marker.
+   */
+  allowReplacement?: boolean | undefined;
+}
+
+/** The atomic input of durable alert reservations and site episode state. */
+export interface ReserveWebScanAlertEvaluationInput {
+  siteId: string;
+  episodes: WebScanAlertEpisode[];
+  reservations: UpsertWebScanAlertInput[];
+  unknownIssueMarkers?: readonly string[] | undefined;
 }
 
 /** The store of the website security scanner. */
@@ -363,6 +381,14 @@ export interface WebScanStore {
    * The state and its audit row are written in one transaction.
    */
   upsertAlert(input: UpsertWebScanAlertInput): Promise<WebScanAlert>;
+  /**
+   * Reserves durable action rows and persists the site's alert episodes in one
+   * transaction under the site row lock.
+   */
+  reserveAlertEvaluation(
+    actor: string,
+    input: ReserveWebScanAlertEvaluationInput,
+  ): Promise<WebScanAlert[]>;
   /** Replaces the bounded episode state of a site. */
   setSiteAlertEpisodes(actor: string, siteId: string, episodes: WebScanAlertEpisode[]): Promise<void>;
 

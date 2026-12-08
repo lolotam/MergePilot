@@ -1,4 +1,6 @@
 import type {
+  WebScanApprovedInstallation,
+  WebScanApprovedInstallationRequest,
   WebScanAuditPage,
   WebScanCreateExceptionRequest,
   WebScanCreateSiteRequest,
@@ -96,6 +98,21 @@ export const webScanApi = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
+  /** POST /api/admin/web-scan/settings/approved-installations — verify and approve an installation. */
+  approveInstallation: (body: WebScanApprovedInstallationRequest) =>
+    fetchApi<{ approvedInstallation: WebScanApprovedInstallation }>(
+      `${WEB_SCAN_PATH}/settings/approved-installations`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  /** DELETE /api/admin/web-scan/settings/approved-installations/:installationId — revoke an approval. */
+  revokeInstallation: (installationId: number) =>
+    fetchApi<void>(
+      `${WEB_SCAN_PATH}/settings/approved-installations/${encodeURIComponent(String(installationId))}`,
+      { method: 'DELETE' },
+    ),
   /** GET /api/admin/web-scan/sites — an offset page of the registered sites. */
   getSites: (query?: WebScanPageQuery) =>
     fetchApi<WebScanSitesPage>(`${WEB_SCAN_PATH}/sites${pageQueryString(query)}`),

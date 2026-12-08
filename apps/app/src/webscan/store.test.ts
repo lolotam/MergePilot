@@ -4,12 +4,12 @@ import { fixture, occurrenceFinding, registeredSite, unpause } from './store.fix
 import { WebScanConflictError } from './store.js';
 
 describe('the web scan settings', () => {
-  it('starts paused with no site, no schedule and no approved installation', async () => {
+  it('starts unpaused with alerts enabled, no site, no schedule and no approved installation', async () => {
     const { db, store } = await fixture();
     try {
       const settings = await store.getSettings();
-      expect(settings.paused).toBe(true);
-      expect(settings.alertsEnabled).toBe(false);
+      expect(settings.paused).toBe(false);
+      expect(settings.alertsEnabled).toBe(true);
       expect(settings.approvedInstallations).toEqual([]);
       expect(settings.defaultSchedule.enabled).toBe(false);
       expect(await store.listSites()).toEqual([]);
@@ -48,13 +48,13 @@ describe('the web scan settings', () => {
       // transaction fails with a real database error.
       await db.client.exec(`ALTER TABLE web_scan_audit RENAME TO web_scan_audit_broken;`);
       try {
-        await expect(store.updateSettings('admin-1', { paused: false })).rejects.toThrow();
+        await expect(store.updateSettings('admin-1', { paused: true })).rejects.toThrow();
       } finally {
         await db.client.exec(`ALTER TABLE web_scan_audit_broken RENAME TO web_scan_audit;`);
       }
 
       // The mutation never committed.
-      expect((await store.getSettings()).paused).toBe(true);
+      expect((await store.getSettings()).paused).toBe(false);
       expect(await store.listAudit()).toEqual([]);
     } finally {
       await db.close();

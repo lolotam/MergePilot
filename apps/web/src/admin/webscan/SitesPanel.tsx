@@ -7,7 +7,7 @@ import type {
 } from '@mergepilot/app/contract';
 import { useI18n } from '../../i18n/context.js';
 import { formatDateTime } from '../format.js';
-import { Pager, TableCard, tbodyClass, tdClass, thClass, theadClass } from '../ui.js';
+import { Badge, Pager, TableCard, tbodyClass, tdClass, thClass, theadClass } from '../ui.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
 import { SiteForm, type SiteFormPayload } from './SiteForm.js';
 import { SourceBadge } from './components.js';
@@ -57,6 +57,7 @@ export function SitesPanel() {
       const body: WebScanUpdateSiteRequest = {};
       if (payload.scope !== undefined) body.scope = payload.scope;
       if (payload.schedule !== undefined && payload.schedule !== null) body.schedule = payload.schedule;
+      if (payload.repository !== undefined) body.repository = payload.repository;
       if (payload.authorize) body.authorize = true;
       // Nothing changed: the site keeps its rows and its audit stays clean.
       if (Object.keys(body).length === 0) {
@@ -86,6 +87,9 @@ export function SitesPanel() {
         extraFilePaths: [],
       },
       schedule: payload.schedule ?? null,
+      ...(payload.repository !== undefined && payload.repository !== null
+        ? { repository: payload.repository }
+        : {}),
       authorize: true,
     };
     create.mutate(body, {
@@ -184,8 +188,15 @@ export function SitesPanel() {
                 <td className={`${tdClass} whitespace-nowrap text-ink-500 dark:text-ink-400`}>
                   {formatDateTime(site.nextRunAt, language)}
                 </td>
-                <td className={`${tdClass} text-ink-500 dark:text-ink-400`} dir="ltr">
-                  {site.repository ? `${site.repository.owner}/${site.repository.name}` : '—'}
+                <td className={`${tdClass} text-ink-500 dark:text-ink-400`}>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span dir="ltr">
+                      {site.repository ? `${site.repository.owner}/${site.repository.name}` : '—'}
+                    </span>
+                    {site.alertEpisodes.some((ep) => ep.issueState === 'unknown') && (
+                      <Badge tone="warning">{t('webscanAlertUnknownBadge')}</Badge>
+                    )}
+                  </div>
                 </td>
                 <td className={`${tdClass} text-end whitespace-nowrap`}>
                   <button

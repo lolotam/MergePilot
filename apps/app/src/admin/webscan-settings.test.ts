@@ -82,8 +82,8 @@ describe('web-scan settings routes (Task 8A)', () => {
     const res = await getSettings();
     expect(res.statusCode).toBe(200);
     const body = res.json();
-    expect(body.paused).toBe(true);
-    expect(body.alertsEnabled).toBe(false);
+    expect(body.paused).toBe(false);
+    expect(body.alertsEnabled).toBe(true);
     expect(body.limits).toEqual({
       maxRequests: 500,
       maxPages: 100,
@@ -108,11 +108,11 @@ describe('web-scan settings routes (Task 8A)', () => {
     expect(new Date(body.updatedAt).toString()).not.toBe('Invalid Date');
   });
 
-  it('PATCH unpauses the scanner and audits exactly one settings change', async () => {
-    const res = await patchSettings({ paused: false });
+  it('PATCH pauses the scanner and audits exactly one settings change', async () => {
+    const res = await patchSettings({ paused: true });
     expect(res.statusCode).toBe(200);
     const body = res.json();
-    expect(body.paused).toBe(false);
+    expect(body.paused).toBe(true);
     expect(body.updatedBy).toBe('u-admin');
 
     const audit = await getAudit();
@@ -124,17 +124,17 @@ describe('web-scan settings routes (Task 8A)', () => {
       action: 'settings.update',
       targetType: 'settings',
     });
-    expect(rows[0].before.paused).toBe(true);
-    expect(rows[0].after.paused).toBe(false);
+    expect(rows[0].before.paused).toBe(false);
+    expect(rows[0].after.paused).toBe(true);
   });
 
   it('rejects unknown body keys with 422 and writes nothing, not even an audit row', async () => {
-    const res = await patchSettings({ paused: false, schedule: {} });
+    const res = await patchSettings({ paused: true, schedule: {} });
     expect(res.statusCode).toBe(422);
     expect(res.json().error.code).toBe('invalid_request');
 
     const settings = await getSettings();
-    expect(settings.json().paused).toBe(true);
+    expect(settings.json().paused).toBe(false);
     expect(settings.json().updatedBy).toBeNull();
     const audit = await getAudit();
     expect(audit.json().audit.length).toBe(0);
