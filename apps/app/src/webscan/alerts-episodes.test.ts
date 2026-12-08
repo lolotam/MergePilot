@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateAlertEpisodes } from './alerts.js';
 import {
+  AlertEpisodeOverflowError,
   MAX_ALERT_EPISODES_PER_SITE,
   MAX_ALERT_EPISODE_OCCURRENCES,
   admitEpisodes,
+  assertAlertEpisodeCapacity,
   episodeEvictionOrder,
   mergeOccurrenceKeys,
   type AlertEpisodeCandidate,
@@ -46,7 +48,7 @@ function carried(episode: WebScanAlertEpisode): AlertEpisodeCandidate {
 }
 
 describe('the bounded episode state of the website scanner', () => {
-  it('keeps at most the bounded number of episodes of a site', () => {
+  it('refuses oversized existing state rather than silently capping it', () => {
     const candidates = Array.from(
       { length: MAX_ALERT_EPISODES_PER_SITE + 5 },
       (_value, index) =>
@@ -59,9 +61,7 @@ describe('the bounded episode state of the website scanner', () => {
         ),
     );
 
-    const admitted = admitEpisodes(candidates);
-
-    expect(admitted).toHaveLength(MAX_ALERT_EPISODES_PER_SITE);
+    expect(() => admitEpisodes(candidates)).toThrowError(AlertEpisodeOverflowError);
   });
 
   it('keeps at most the bounded number of episodes when the site grows past the bound', () => {
@@ -113,7 +113,7 @@ describe('the bounded episode state of the website scanner', () => {
     expect(episodeEvictionOrder(newest, unresolved)).toBeGreaterThan(0);
   });
 
-  it('drops the oldest episode when the site grows past the bound', () => {
+  it('preserves the oldest episode when existing state exceeds the bound', () => {
     const candidates = Array.from({ length: MAX_ALERT_EPISODES_PER_SITE + 1 }, (_value, index) =>
       carried(
         episode({
@@ -124,13 +124,12 @@ describe('the bounded episode state of the website scanner', () => {
       ),
     );
 
-    const admitted = admitEpisodes(candidates);
-
-    expect(admitted).toHaveLength(MAX_ALERT_EPISODES_PER_SITE);
-    expect(admitted.map((entry) => entry.issueKey)).not.toContain('issue-0');
+    const original = JSON.stringify(candidates);
+    expect(() => admitEpisodes(candidates)).toThrowError(AlertEpisodeOverflowError);
+    expect(JSON.stringify(candidates)).toBe(original);
   });
 
-  it('evicts the same episodes every time, whatever the order of the input', () => {
+  it('refuses oversized state consistently, whatever the order of the input', () => {
     const candidates = Array.from({ length: MAX_ALERT_EPISODES_PER_SITE + 4 }, (_value, index) =>
       carried(
         episode({
@@ -141,10 +140,18 @@ describe('the bounded episode state of the website scanner', () => {
       ),
     );
 
-    const first = admitEpisodes(candidates);
-    const second = admitEpisodes([...candidates].reverse());
+    expect(() => admitEpisodes(candidates)).toThrowError(AlertEpisodeOverflowError);
+    expect(() => admitEpisodes([...candidates].reverse())).toThrowError(AlertEpisodeOverflowError);
+  });
 
-    expect(second).toEqual(first);
+  it('refuses duplicate identities or malformed capacity inputs cleanly', () => {
+    expect(() => assertAlertEpisodeCapacity(-1)).toThrowError(AlertEpisodeOverflowError);
+    expect(() =>
+      admitEpisodes([
+        carried(episode({ episodeKey: 'ep-1', issueKey: 'issue-1' })),
+        carried(episode({ episodeKey: 'ep-2', issueKey: 'issue-1' })),
+      ]),
+    ).toThrowError(AlertEpisodeOverflowError);
   });
 
   it('bounds the occurrence keys of one episode', () => {

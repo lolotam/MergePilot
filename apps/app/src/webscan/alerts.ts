@@ -1,6 +1,7 @@
 import type { GroupOccurrence, IssueGroup } from '@mergepilot/webscan';
 import {
   admitEpisodes,
+  assertLosslessAlertEpisodes,
   compareAdmissionOrder,
   compareCodeUnits,
   episodeKey,
@@ -111,8 +112,14 @@ interface EvaluatedEntry {
  * A scheduled scan opens at most one issue. The limit is applied to the
  * episodes the admission kept, so the issue that opens always belongs to a
  * state that is persisted.
+ *
+ * @throws AlertEpisodeOverflowError for oversized or malformed legacy input.
+ * Preserve the original stored state and require lossless recovery before persistence
+ * or delivery; never emit actions or a partial replacement after this failure.
  */
 export function evaluateAlertEpisodes(input: AlertEvaluationInput): AlertEvaluation {
+  // Refuse oversized or malformed state before alertsEnabled or ledger/rollover evaluation.
+  assertLosslessAlertEpisodes(input.episodes);
   if (!input.thresholds.alertsEnabled) {
     return { episodes: [...input.episodes], actions: [] };
   }
@@ -133,28 +140,15 @@ export function evaluateAlertEpisodes(input: AlertEvaluationInput): AlertEvaluat
     evaluated.map((entry) => ({
       episode: entry.result.episode,
       existing: entry.existing,
-      // Only a write that targets an issue that exists counts as a delivery under way. A
-      // prospective open-issue targets no issue yet: it must not outrank an episode that
-      // has a real issue behind it when an over-bound state is capped.
+      // A pending comment prevents releasing its episode's slot to a waiting group.
       pending: entry.result.actions.some((action) => action.kind !== 'open-issue'),
-      hasIssue: hasIssueBehind(
-        entry.result.episode,
-        context.episodesByIssueKey.get(entry.result.episode.issueKey),
-        // The report belongs to the episode that was persisted, which a rollover replaces
-        // with a new key.
-        context.observations.get(
-          context.episodesByIssueKey.get(entry.result.episode.issueKey)?.episodeKey ??
-            entry.result.episode.episodeKey,
-        ),
-      ),
     })),
   );
   const admittedKeys = new Set(admitted.map((episode) => episode.episodeKey));
 
-  // An episode that is not part of the persisted state leaves no action behind,
-  // whether it is a new candidate the admission refused (its group is offered
-  // again on a later scan) or an existing one an over-bound state dropped: an issue
-  // opened for a state that is forgotten at once would be opened again later.
+  // An episode that is not part of the persisted state leaves no action behind
+  // when it is a new candidate the admission refused (its group is offered again
+  // on a later scan): an issue opened for a state that is not kept would reopen later.
   const persisted = evaluated.filter((entry) => admittedKeys.has(entry.result.episode.episodeKey));
 
   // A scheduled scan opens one issue at most: the strongest group of the scan
@@ -248,32 +242,6 @@ function withholdOpenIssue(context: AlertContext, result: IssueKeyResult): Issue
     episode,
     actions: result.actions.filter((action) => action.kind !== 'open-issue'),
   };
-}
-
-/**
- * Whether an issue is really behind an episode, for the cap of an over-bound state.
- *
- * An issue that was requested earlier, or that the caller observed, is behind it. A
- * confirmed missing issue is not, unless the replacement was requested after the
- * confirmation (the stored state was already missing and a request was recorded): that
- * replacement may exist, whatever is reported next. An issue this evaluation only
- * proposes to open does not count.
- */
-function hasIssueBehind(
-  episode: WebScanAlertEpisode,
-  previous: WebScanAlertEpisode | undefined,
-  observed: AlertIssueState | undefined,
-): boolean {
-  // A replacement of a missing issue was requested: it is requested exactly once and may
-  // exist, whatever the caller reports about it next (the delivery layer reconciles it by
-  // marker), so the episode stays protected.
-  if (previous?.issueState === 'missing' && previous.issueRequested === true) return true;
-  // A fresh report that the issue is missing: nothing exists behind the episode, and a
-  // rollover to a new episode does not change that.
-  if (observed === 'missing') return false;
-  const state = episode.issueState ?? 'none';
-  if (state === 'missing') return false;
-  return previous?.issueRequested === true || state !== 'none';
 }
 
 /** Resolves the input of one evaluation. */
@@ -543,8 +511,12 @@ function effectiveIssueState(
 }
 
 export {
+  AlertEpisodeOverflowError,
+  assertAlertEpisodeCapacity,
+  assertLosslessAlertEpisodes,
   MAX_ALERT_EPISODES_PER_SITE,
   MAX_ALERT_EPISODE_OCCURRENCES,
+  type AlertEpisodeOverflowCode,
 } from './alerts-episodes.js';
 export {
   deliveryMarker,

@@ -34,6 +34,63 @@ import type { WebScanAlertEpisode } from './types.js';
  */
 export const MAX_ALERT_EPISODES_PER_SITE = 50;
 
+export type AlertEpisodeOverflowCode = 'legacy_episode_overflow' | 'malformed_episode_state';
+
+/** A legacy or malformed state needs lossless operator recovery before it can be evaluated or persisted. */
+export class AlertEpisodeOverflowError extends Error {
+  readonly limit = MAX_ALERT_EPISODES_PER_SITE;
+
+  constructor(
+    readonly episodeCount: number,
+    readonly code: AlertEpisodeOverflowCode = 'legacy_episode_overflow',
+  ) {
+    super(
+      code === 'legacy_episode_overflow'
+        ? 'Alert episode state exceeds the supported capacity; recovery is required'
+        : 'Alert episode state is malformed or contains duplicate identities; recovery is required',
+    );
+    this.name = 'AlertEpisodeOverflowError';
+  }
+}
+
+/** Check raw state cardinality before deduplication, rollover or action reservation can lose an association. */
+export function assertAlertEpisodeCapacity(episodeCount: number): void {
+  if (!Number.isInteger(episodeCount) || episodeCount < 0) {
+    throw new AlertEpisodeOverflowError(0, 'malformed_episode_state');
+  }
+  if (episodeCount > MAX_ALERT_EPISODES_PER_SITE) {
+    throw new AlertEpisodeOverflowError(episodeCount, 'legacy_episode_overflow');
+  }
+}
+
+/** Validates cardinality, shape, and uniqueness before evaluation so no association is ever overwritten or dropped. */
+export function assertLosslessAlertEpisodes(episodes: readonly WebScanAlertEpisode[]): void {
+  if (!Array.isArray(episodes)) {
+    throw new AlertEpisodeOverflowError(0, 'malformed_episode_state');
+  }
+  assertAlertEpisodeCapacity(episodes.length);
+  const episodeKeys = new Set<string>();
+  const issueKeys = new Set<string>();
+  for (const episode of episodes) {
+    if (
+      typeof episode !== 'object' ||
+      episode === null ||
+      typeof episode.episodeKey !== 'string' ||
+      episode.episodeKey.trim().length === 0 ||
+      typeof episode.issueKey !== 'string' ||
+      episode.issueKey.trim().length === 0 ||
+      (episode.state !== 'open' && episode.state !== 'closed') ||
+      !Array.isArray(episode.occurrenceKeys) ||
+      episodeKeys.has(episode.episodeKey) ||
+      issueKeys.has(episode.issueKey)
+    ) {
+      throw new AlertEpisodeOverflowError(episodes.length, 'malformed_episode_state');
+    }
+    episodeKeys.add(episode.episodeKey);
+    issueKeys.add(episode.issueKey);
+  }
+}
+
 /** The maximum number of occurrence keys one episode keeps. */
 export const MAX_ALERT_EPISODE_OCCURRENCES = 100;
 
@@ -192,16 +249,10 @@ export interface AlertEpisodeCandidate {
    *
    * An episode with a delivery under way keeps its slot even when it is resolved:
    * the slot goes only once nothing is left to deliver for it, otherwise the action
-   * would be dropped together with the episode. An over-bound state drops it after
-   * every episode without a delivery, for the same reason.
+   * would be dropped together with the episode. Oversized or malformed state is refused
+   * before admission; it must never be trimmed to make a delivery fit.
    */
   pending?: boolean;
-  /**
-   * Whether an issue is really behind the episode: one was requested in an earlier scan, or
-   * the caller observed one. An issue this evaluation only proposes to open does not count.
-   * Absent means "derive it from the episode".
-   */
-  hasIssue?: boolean;
 }
 
 /**
@@ -217,11 +268,12 @@ export function admitEpisodes(
   candidates: readonly AlertEpisodeCandidate[],
 ): WebScanAlertEpisode[] {
   const existing = candidates.filter((candidate) => candidate.existing);
+  assertLosslessAlertEpisodes(existing.map((candidate) => candidate.episode));
   const waiting = candidates
     .filter((candidate) => !candidate.existing)
     .sort((left, right) => compareAdmissionOrder(left.episode, right.episode));
 
-  const kept = capCandidates(existing);
+  const kept = [...existing];
   const admitted: AlertEpisodeCandidate[] = [];
   for (const candidate of waiting) {
     if (kept.length + admitted.length < MAX_ALERT_EPISODES_PER_SITE) {
@@ -241,72 +293,6 @@ export function admitEpisodes(
   return [...kept, ...admitted]
     .map((candidate) => candidate.episode)
     .sort((left, right) => compareCodeUnits(left.issueKey, right.issueKey));
-}
-
-/**
- * Drops the candidates that do not fit the bound.
- *
- * A state that was written before the bound changed can hold more episodes
- * than the bound allows, so the excess is dropped with the eviction order: a
- * candidate with a delivery under way after every other one, so the action it
- * owes is never dropped together with it, and a resolved episode before an
- * unresolved one, so the eviction never drops the state of a group that still
- * needs an operator.
- */
-function capCandidates(
-  candidates: readonly AlertEpisodeCandidate[],
-): AlertEpisodeCandidate[] {
-  if (candidates.length <= MAX_ALERT_EPISODES_PER_SITE) {
-    return [...candidates];
-  }
-  const evicted = new Set(
-    [...candidates]
-      .sort((left, right) => compareEvictionOrder(left, right))
-      .slice(0, candidates.length - MAX_ALERT_EPISODES_PER_SITE)
-      .map((candidate) => candidate.episode.episodeKey),
-  );
-  return candidates.filter((candidate) => !evicted.has(candidate.episode.episodeKey));
-}
-
-/**
- * How much it costs to drop a candidate: the lower the rank, the sooner it goes.
- *
- * 0 an episode with no issue behind it (nothing requested): its group is offered again
- *   later, nothing is lost and no duplicate can follow;
- * 1 a resolved episode that has nothing left to deliver;
- * 2 a resolved episode that still owes its comment (it is lost with the episode);
- * 3 an unresolved episode that has an issue behind it (dropping it would let the same
- *   group open a second issue under a new marker);
- * 4 an episode with a delivery under way.
- */
-function evictionRank(candidate: AlertEpisodeCandidate): number {
-  if (candidate.pending === true) return 4;
-  const episode = candidate.episode;
-  if (episode.resolved === true) return isSettled(episode) ? 1 : 2;
-  const hasIssue =
-    candidate.hasIssue ??
-    (episode.issueState === 'missing'
-      ? episode.issueRequested === true
-      : episode.issueRequested === true || (episode.issueState ?? 'none') !== 'none');
-  return hasIssue ? 3 : 0;
-}
-
-/**
- * The order the candidates are dropped in.
- *
- * The rank of the candidate decides first (see `evictionRank`): an episode that has an
- * issue behind it, or a delivery under way, keeps its slot as long as another episode
- * can go. The eviction order of the episodes decides among equals.
- */
-function compareEvictionOrder(
-  left: AlertEpisodeCandidate,
-  right: AlertEpisodeCandidate,
-): number {
-  const byRank = evictionRank(left) - evictionRank(right);
-  if (byRank !== 0) {
-    return byRank;
-  }
-  return episodeEvictionOrder(left.episode, right.episode);
 }
 
 /**
