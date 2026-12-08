@@ -25,7 +25,19 @@ describe('the approved installations card', () => {
       return jsonResponse(settingsFixture);
     });
     const user = userEvent.setup();
-    renderWithProviders(<ApprovedInstallationsCard installations={settingsFixture.approvedInstallations} />);
+    renderWithProviders(
+      <ApprovedInstallationsCard
+        currentUserId="u-admin"
+        installations={[
+          ...settingsFixture.approvedInstallations,
+          { adminUserId: 'u-other', installationId: 101, githubAccountId: 55 },
+          { adminUserId: 'u-other', installationId: 404, githubAccountId: 99 },
+        ]}
+      />,
+    );
+
+    expect(screen.getAllByRole('button', { name: 'Revoke: #101' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Revoke: #404' })).toBeNull();
 
     await user.type(screen.getByLabelText('Installation ID'), '202');
     await user.click(screen.getByRole('button', { name: 'Approve installation' }));

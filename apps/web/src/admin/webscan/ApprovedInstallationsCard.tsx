@@ -1,5 +1,6 @@
 import { useId, useState, type FormEvent } from 'react';
-import type { WebScanApprovedInstallation } from '@mergepilot/app/contract';
+import { useQueryClient } from '@tanstack/react-query';
+import type { MeResponse, WebScanApprovedInstallation } from '@mergepilot/app/contract';
 import { useI18n } from '../../i18n/context.js';
 import { SettingsCard, inputClass } from './components.js';
 import {
@@ -16,11 +17,18 @@ import { useWebScanRights } from './rights.js';
  */
 export interface ApprovedInstallationsCardProps {
   installations: WebScanApprovedInstallation[];
+  currentUserId?: string | undefined;
 }
 
-export function ApprovedInstallationsCard({ installations }: ApprovedInstallationsCardProps) {
+export function ApprovedInstallationsCard({
+  installations,
+  currentUserId,
+}: ApprovedInstallationsCardProps) {
   const { t } = useI18n();
   const inputId = useId();
+  const queryClient = useQueryClient();
+  const cachedMe = queryClient.getQueryData<MeResponse>(['me']);
+  const activeUserId = currentUserId ?? cachedMe?.user.id;
   const rights = useWebScanRights();
   const approve = useWebScanApproveInstallationMutation();
   const revoke = useWebScanRevokeInstallationMutation();
@@ -98,29 +106,34 @@ export function ApprovedInstallationsCard({ installations }: ApprovedInstallatio
         </p>
       ) : (
         <ul className="flex flex-col gap-1.5">
-          {installations.map((entry) => (
-            <li
-              key={`${entry.adminUserId}-${entry.installationId}`}
-              className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-700 dark:text-ink-300"
-            >
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                <span className="font-semibold text-ink-900 dark:text-ink-100">
-                  {entry.adminUserId}
-                </span>
-                <span className="text-ink-500 dark:text-ink-400">#{entry.installationId}</span>
-                <span className="text-ink-500 dark:text-ink-400">#{entry.githubAccountId}</span>
-              </div>
-              <button
-                type="button"
-                aria-label={`${t('webscanRevokeInstallationAction')}: #${entry.installationId}`}
-                disabled={pending}
-                onClick={() => onRevoke(entry.installationId)}
-                className="px-2.5 py-1 text-[11px] font-semibold rounded-full border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors disabled:opacity-50"
+          {installations.map((entry) => {
+            const isOwnApproval = activeUserId !== undefined && entry.adminUserId === activeUserId;
+            return (
+              <li
+                key={`${entry.adminUserId}-${entry.installationId}`}
+                className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-700 dark:text-ink-300"
               >
-                {t('webscanRevokeInstallationAction')}
-              </button>
-            </li>
-          ))}
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                  <span className="font-semibold text-ink-900 dark:text-ink-100">
+                    {entry.adminUserId}
+                  </span>
+                  <span className="text-ink-500 dark:text-ink-400">#{entry.installationId}</span>
+                  <span className="text-ink-500 dark:text-ink-400">#{entry.githubAccountId}</span>
+                </div>
+                {isOwnApproval && (
+                  <button
+                    type="button"
+                    aria-label={`${t('webscanRevokeInstallationAction')}: #${entry.installationId}`}
+                    disabled={pending}
+                    onClick={() => onRevoke(entry.installationId)}
+                    className="px-2.5 py-1 text-[11px] font-semibold rounded-full border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors disabled:opacity-50"
+                  >
+                    {t('webscanRevokeInstallationAction')}
+                  </button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </SettingsCard>

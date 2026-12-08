@@ -1,5 +1,5 @@
-import { useId, useState, type KeyboardEvent } from 'react';
-import { Navigate } from 'react-router';
+import { useEffect, useId, useState, type KeyboardEvent } from 'react';
+import { Navigate, useLocation, useParams } from 'react-router';
 import { Shield } from 'lucide-react';
 import { useMeQuery } from '../api/hooks.js';
 import { useI18n } from '../i18n/context.js';
@@ -23,8 +23,18 @@ type TabId = (typeof TABS)[number]['id'];
 export function AdminPage() {
   const { t, dir } = useI18n();
   const baseId = useId();
+  const { siteId: routeSiteId } = useParams();
+  const location = useLocation();
+  const isWebScanRoute =
+    routeSiteId !== undefined || location.pathname.startsWith('/admin/web-scan');
   const { data: me, isLoading } = useMeQuery();
-  const [active, setActive] = useState<TabId>('overview');
+  const [active, setActive] = useState<TabId>(isWebScanRoute ? 'webscan' : 'overview');
+
+  useEffect(() => {
+    if (isWebScanRoute) {
+      setActive('webscan');
+    }
+  }, [isWebScanRoute]);
 
   if (isLoading) {
     return <div className="py-12 text-center text-sm text-ink-400">{t('loading')}</div>;
@@ -99,7 +109,11 @@ export function AdminPage() {
         aria-labelledby={`${baseId}-tab-${active}`}
         className="min-w-0"
       >
-        <ActivePanel />
+        {active === 'webscan' ? (
+          <WebScanTab currentUserId={me.user.id} initialSiteId={routeSiteId} />
+        ) : (
+          <ActivePanel />
+        )}
       </div>
     </div>
   );
