@@ -63,6 +63,7 @@ describe('rebuildMissingPatches on a snapshot that cannot be compared (ADR-0045,
 
   it('drops the whole file when the read of the previous snapshot throws', async () => {
     const client = {
+      compareCommits: async ({ base }: { base: string }) => ({ status: 'ahead' as const, files: [], mergeBaseSha: base }),
       listDirectoryFiles: async () => ['0175_snapshot.json'],
       getFileContent: async () => {
         throw new Error('contents API is down');
@@ -112,10 +113,10 @@ describe('rebuildMissingPatches on a snapshot that cannot be compared (ADR-0045,
     expect(result.files[0]!.patch).toBe(WHOLE_FILE_PATCH);
   });
 
-  it('keeps the whole file GitHub sent when the folder cannot be listed', async () => {
-    // The listing answers null: the folder is not there, or the client cannot list it. There is
-    // no previous snapshot, so the file is rebuilt like any other added file.
+  it('keeps the whole file GitHub sent when the folder does not exist at the commit', async () => {
+    // The implemented listing answers null: the folder is not there, so there is no previous snapshot.
     const client = {
+      compareCommits: async ({ base }: { base: string }) => ({ status: 'ahead' as const, files: [], mergeBaseSha: base }),
       listDirectoryFiles: async () => null,
       getFileContent: async () => null,
     } as unknown as GitHubClient;
@@ -129,10 +130,41 @@ describe('rebuildMissingPatches on a snapshot that cannot be compared (ADR-0045,
     expect(result.files[0]!.patch).toBe(WHOLE_FILE_PATCH);
   });
 
+  it('drops the whole file when the client cannot list directories (#181)', async () => {
+    const client = {
+      compareCommits: async ({ base }: { base: string }) => ({ status: 'ahead' as const, files: [], mergeBaseSha: base }),
+      getFileContent: async () => null,
+    } as unknown as GitHubClient;
+
+    const result = await rebuildMissingPatches(client, [snapshotFile()], OPTS);
+
+    expect(result.failed).toEqual([{ path: NEW_SNAPSHOT, reason: 'snapshot diff failed (read)' }]);
+    expect(result.rebuilt).toEqual([]);
+    expect(result.snapshotDiffs).toEqual([]);
+    expect(result.files[0]!.patch).toBeUndefined();
+  });
+
+  it('drops the whole file without listing base tip when the merge base is unknown (#181)', async () => {
+    const { client, lists } = fakeClient(
+      { [`head-sha:${NEW_SNAPSHOT}`]: NEW_CONTENT },
+      { [`base-sha:${SNAPSHOT_DIR}`]: ['0175_snapshot.json'] },
+      'fail',
+    );
+
+    const result = await rebuildMissingPatches(client, [snapshotFile()], OPTS);
+
+    expect(lists).toEqual([]);
+    expect(result.failed).toEqual([{ path: NEW_SNAPSHOT, reason: 'snapshot diff failed (read)' }]);
+    expect(result.rebuilt).toEqual([]);
+    expect(result.snapshotDiffs).toEqual([]);
+    expect(result.files[0]!.patch).toBeUndefined();
+  });
+
   it('drops the whole file when the folder listing fails', async () => {
     // The listing fails: there is no telling whether there is a previous snapshot, so the diff
     // is unknown and the whole snapshot is never sent instead of the regions that differ.
     const client = {
+      compareCommits: async ({ base }: { base: string }) => ({ status: 'ahead' as const, files: [], mergeBaseSha: base }),
       listDirectoryFiles: async () => {
         throw new Error('the contents API is down');
       },

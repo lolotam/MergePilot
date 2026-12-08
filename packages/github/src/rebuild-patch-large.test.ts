@@ -10,6 +10,9 @@ const file = { path, status: 'modified', additions: 1, deletions: 1, changes: 2 
 function rebuild(includeHead: boolean) {
   const prefix = Array.from({ length: 15 }, (_, i) => `line ${i + 1}\n`).join('');
   const client = {
+    async compareCommits({ base }: { base: string }) {
+      return { status: 'ahead' as const, files: [], mergeBaseSha: base };
+    },
     async getFileContent({ ref, maxBytes }: GetFileContentParams) {
       if (maxBytes !== MAX_REBUILD_FILE_BYTES) return null;
       if (ref === OPTS.baseSha) return prefix + '"version": "old"\n';

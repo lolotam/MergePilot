@@ -198756,6 +198756,7 @@ var BINARY = "binary";
 var TOO_LARGE = `over ${MAX_REBUILT_PATCH_LINES.toLocaleString("en-US")} diff lines`;
 var NO_CHANGE = "no content change";
 var DIFF_TOO_COSTLY = "diff too costly to compute";
+var MERGE_BASE_UNAVAILABLE = "merge base unavailable";
 async function rebuildMissingPatches(client, files, opts) {
   const candidates = files.filter((file2) => isCandidate(file2, opts.exclude ?? []));
   const rebuilt = [];
@@ -198809,17 +198810,18 @@ function withoutChanges(file2) {
 async function mergeBaseOf(client, candidates, opts) {
   if (opts.baseIsMergeBase || !candidates.some(needsBaseRead))
     return opts.baseSha;
+  if (typeof client.compareCommits !== "function")
+    return null;
   try {
-    const compared = client.compareCommits?.({
+    const result = await client.compareCommits({
       owner: opts.owner,
       repo: opts.repo,
       base: opts.baseSha,
       head: opts.headSha
     });
-    const result = await Promise.resolve(compared).catch(() => null);
-    return result?.mergeBaseSha ?? opts.baseSha;
+    return result?.mergeBaseSha || null;
   } catch {
-    return opts.baseSha;
+    return null;
   }
 }
 function needsBaseRead(file2) {
@@ -198875,6 +198877,8 @@ async function rebuildOne(client, file2, opts, baseRef) {
       const patch2 = addedPatch(head2);
       return patch2 === void 0 ? { path: file2.path, reason: TOO_LARGE } : { path: file2.path, patch: patch2 };
     }
+    if (baseRef === null)
+      return { path: file2.path, reason: MERGE_BASE_UNAVAILABLE };
     const basePath = file2.previousPath ?? file2.path;
     const base = await readAtRef(client, opts.owner, opts.repo, baseRef, basePath, MAX_REBUILD_FILE_BYTES);
     const head = await readAtRef(client, opts.owner, opts.repo, opts.headSha, file2.path, MAX_REBUILD_FILE_BYTES);
@@ -198953,6 +198957,9 @@ async function snapshotOutcome(client, file2, opts, baseRef) {
   const snapshot = snapshotOf(file2);
   if (!snapshot)
     return { kind: "none" };
+  if (baseRef === null || typeof client.listDirectoryFiles !== "function") {
+    return { kind: "failed", reason: "read" };
+  }
   let previous;
   try {
     previous = await findPreviousSnapshot(client, snapshot, opts, baseRef);
@@ -199814,7 +199821,7 @@ async function selectIncrementalFiles(client, { owner, repo, pull_number, headSh
     };
   }
   const prFileMap = new Map(prFiles.map((file2) => [file2.path, file2]));
-  const basePatches = await baseBranchPatches(client, { owner, repo, since: lastMarker.headSha, baseSha }, comparison, prFileMap);
+  const basePatches = await baseBranchPatches(client, { owner, repo, since: lastMarker.headSha, baseSha, ...exclude ? { exclude } : {} }, comparison, prFileMap);
   const files = [];
   const artifactRebuilds = [];
   for (const compareFile of comparison.files) {
@@ -199847,15 +199854,18 @@ async function selectIncrementalFiles(client, { owner, repo, pull_number, headSh
         continue;
       mapped.patch = own2;
     } else if ((compareFile.changes ?? 0) > 0) {
-      if (!isGeneratedArtifactPath(compareFile.filename)) {
-        return {
-          mode: "full",
-          files: prFiles,
-          reason: `the new changes of ${compareFile.filename} are too large for the compare API`
-        };
+      const classification = classifyFile({ path: compareFile.filename, status, patch: "+", changes: compareFile.changes ?? 1 }, { exclude: [...exclude ?? []], isSensitivePath });
+      if (classification === "review") {
+        if (!isGeneratedArtifactPath(compareFile.filename)) {
+          return {
+            mode: "full",
+            files: prFiles,
+            reason: `the new changes of ${compareFile.filename} are too large for the compare API`
+          };
+        }
+        const { previousPath: _prPreviousPath, ...candidate } = mapped;
+        artifactRebuilds.push(compareFile.previous_filename !== void 0 ? { ...candidate, previousPath: compareFile.previous_filename } : candidate);
       }
-      const { previousPath: _prPreviousPath, ...candidate } = mapped;
-      artifactRebuilds.push(compareFile.previous_filename !== void 0 ? { ...candidate, previousPath: compareFile.previous_filename } : candidate);
     }
     files.push(mapped);
   }
@@ -199891,13 +199901,13 @@ async function attachIncrementalArtifactPatches(client, files, candidates, baseP
   }
   return result;
 }
-async function baseBranchPatches(client, { owner, repo, since, baseSha }, comparison, prFileMap) {
+async function baseBranchPatches(client, { owner, repo, since, baseSha, exclude }, comparison, prFileMap) {
   const patches = /* @__PURE__ */ new Map();
   const needsCheck = comparison.files.some((f3) => {
     const prFile = prFileMap.get(f3.filename);
     if (!prFile)
       return false;
-    return f3.patch !== void 0 || prFile.patch !== void 0 && (f3.changes ?? 0) > 0 && isGeneratedArtifactPath(f3.filename);
+    return f3.patch !== void 0 || prFile.patch !== void 0 && (f3.changes ?? 0) > 0 && isGeneratedArtifactPath(f3.filename) && classifyFile({ path: f3.filename, status: f3.status ?? prFile.status, patch: "+", changes: f3.changes ?? 1 }, { exclude: [...exclude ?? []], isSensitivePath }) === "review";
   });
   if (!baseSha || !needsCheck)
     return patches;

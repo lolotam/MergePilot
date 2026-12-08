@@ -45,6 +45,7 @@ const BINARY = 'binary';
 const TOO_LARGE = `over ${MAX_REBUILT_PATCH_LINES.toLocaleString('en-US')} diff lines`;
 const NO_CHANGE = 'no content change';
 const DIFF_TOO_COSTLY = 'diff too costly to compute';
+const MERGE_BASE_UNAVAILABLE = 'merge base unavailable';
 
 export interface RebuildPatchesOptions {
   owner: string;
@@ -154,27 +155,26 @@ function withoutChanges(file: PullRequestFile): PullRequestFile {
 
 /**
  * The commit the base content is read at: the merge base of the pull request, so a change the
- * base branch took after the pull request branched is not in the diff. The base branch's tip is
- * used when the merge base is unknown. Nothing is compared when no candidate reads the base.
+ * base branch took after the pull request branched is not in the diff. Returns `null` when the
+ * merge base is unknown; callers skip base-dependent rebuilds instead of reading the base tip.
  */
 async function mergeBaseOf(
   client: GitHubClient,
   candidates: readonly PullRequestFile[],
   opts: RebuildPatchesOptions,
-): Promise<string> {
+): Promise<string | null> {
   if (opts.baseIsMergeBase || !candidates.some(needsBaseRead)) return opts.baseSha;
+  if (typeof client.compareCommits !== 'function') return null;
   try {
-    const compared = client.compareCommits?.({
+    const result = await client.compareCommits({
       owner: opts.owner,
       repo: opts.repo,
       base: opts.baseSha,
       head: opts.headSha,
     });
-    // A client without the comparison, or a comparison that fails, leaves the base at its tip.
-    const result = await Promise.resolve(compared).catch(() => null);
-    return result?.mergeBaseSha ?? opts.baseSha;
+    return result?.mergeBaseSha || null;
   } catch {
-    return opts.baseSha;
+    return null;
   }
 }
 
@@ -215,7 +215,7 @@ async function rebuildOne(
   client: GitHubClient,
   file: PullRequestFile,
   opts: RebuildPatchesOptions,
-  baseRef: string,
+  baseRef: string | null,
 ): Promise<RebuildOutcome> {
   try {
     if (file.status === 'added') {
@@ -246,6 +246,7 @@ async function rebuildOne(
       const patch = addedPatch(head);
       return patch === undefined ? { path: file.path, reason: TOO_LARGE } : { path: file.path, patch };
     }
+    if (baseRef === null) return { path: file.path, reason: MERGE_BASE_UNAVAILABLE };
     // A rename or a copy is read at the path it had in the base commit.
     const basePath = file.previousPath ?? file.path;
     const base = await readAtRef(client, opts.owner, opts.repo, baseRef, basePath, MAX_REBUILD_FILE_BYTES);
@@ -359,10 +360,13 @@ async function snapshotOutcome(
   client: GitHubClient,
   file: PullRequestFile,
   opts: RebuildPatchesOptions,
-  baseRef: string,
+  baseRef: string | null,
 ): Promise<SnapshotOutcome> {
   const snapshot = snapshotOf(file);
   if (!snapshot) return { kind: 'none' };
+  if (baseRef === null || typeof client.listDirectoryFiles !== 'function') {
+    return { kind: 'failed', reason: 'read' };
+  }
   let previous: PreviousSnapshot | null;
   try {
     previous = await findPreviousSnapshot(client, snapshot, opts, baseRef);
@@ -371,8 +375,8 @@ async function snapshotOutcome(
     // the diff is unknown and the whole snapshot is never sent instead of it.
     return { kind: 'failed', reason: 'read' };
   }
-  // A listing that answers null (the folder is not there, or the client cannot list) and a
-  // listing without an earlier snapshot both mean there is no previous snapshot.
+  // A `null` listing (from a client that implements listing) means the folder is not there yet,
+  // and a listing without an earlier snapshot both mean there is no previous snapshot.
   if (!previous) return { kind: 'none' };
   const contents = await readSnapshotContents(client, file, opts, previous);
   // The previous snapshot was found, so the diff against it is what the review needs: a content

@@ -1,4 +1,4 @@
-import { isGeneratedArtifactPath } from '@mergepilot/engine';
+import { classifyFile, isGeneratedArtifactPath, isSensitivePath } from '@mergepilot/engine';
 import type { CompareCommitsResult, GitHubClient } from './client.js';
 import { MAIN_BOT_SLOT, markerBotSlot, parseMarker, type ReviewMarker } from './marker.js';
 import { withoutBaseHunks } from './own-hunks.js';
@@ -120,8 +120,9 @@ export async function findLastReviewedHead(
  * - Same head: incremental with 0 files (nothing new to review)
  * - Ahead: incremental with intersecting files between compare and prFiles, using the compare
  *   patch without the hunks proven to come from a base-branch merge (needs `baseSha`)
- * - Ahead, but a changed non-artifact file has no compare patch: full ("the new changes of
- *   <path> are too large for the compare API"). Generated artifacts stay incremental.
+ * - Ahead, but a changed reviewable non-artifact file has no compare patch: full ("the new
+ *   changes of <path> are too large for the compare API"). Excluded, generated, sensitive,
+ *   removed files and generated artifacts stay incremental.
  * - Compare at GitHub's 300-file cap (possibly truncated): full ("comparison too large")
  * - Compare error: full ("comparison unavailable")
  * - Diverged, behind, or 404: full ("history rewritten since last review")
@@ -208,7 +209,7 @@ export async function selectIncrementalFiles(
   }
 
   const prFileMap = new Map(prFiles.map((file) => [file.path, file]));
-  const basePatches = await baseBranchPatches(client, { owner, repo, since: lastMarker.headSha, baseSha }, comparison, prFileMap);
+  const basePatches = await baseBranchPatches(client, { owner, repo, since: lastMarker.headSha, baseSha, ...(exclude ? { exclude } : {}) }, comparison, prFileMap);
   const files: PullRequestFile[] = [];
   const artifactRebuilds: PullRequestFile[] = [];
 
@@ -246,27 +247,33 @@ export async function selectIncrementalFiles(
       if (own === undefined) continue;
       mapped.patch = own;
     } else if ((compareFile.changes ?? 0) > 0) {
-      if (!isGeneratedArtifactPath(compareFile.filename)) {
-        // The compare API left the patch of a changed text file out (its diff was too big for it).
-        // The pull request's own patch covers the changes from before the last reviewed commit too,
-        // so it is not shown as new: the whole pull request is reviewed instead. A binary file, a
-        // pure rename or a mode change has no patch and no line changes, and stays incremental.
-        return {
-          mode: 'full',
-          files: prFiles,
-          reason: `the new changes of ${compareFile.filename} are too large for the compare API`,
-        };
-      }
-      // Rebuild the incremental diff for patchless generated artifacts so reviewable updates are
-      // still reviewed; if rebuilding fails, the file stays patchless and is disclosed without
-      // forcing a full review or marking the review partial. Only the incremental comparison's
-      // rename path applies at `lastMarker.headSha`, never the whole-PR rename path.
-      const { previousPath: _prPreviousPath, ...candidate } = mapped;
-      artifactRebuilds.push(
-        compareFile.previous_filename !== undefined
-          ? { ...candidate, previousPath: compareFile.previous_filename }
-          : candidate,
+      const classification = classifyFile(
+        { path: compareFile.filename, status, patch: '+', changes: compareFile.changes ?? 1 },
+        { exclude: [...(exclude ?? [])], isSensitivePath },
       );
+      if (classification === 'review') {
+        if (!isGeneratedArtifactPath(compareFile.filename)) {
+          // The compare API left the patch of a changed text file out (its diff was too big for it).
+          // The pull request's own patch covers the changes from before the last reviewed commit too,
+          // so it is not shown as new: the whole pull request is reviewed instead. A binary file, a
+          // pure rename, a mode change, or a file skipped by review classification stays incremental.
+          return {
+            mode: 'full',
+            files: prFiles,
+            reason: `the new changes of ${compareFile.filename} are too large for the compare API`,
+          };
+        }
+        // Rebuild the incremental diff for patchless generated artifacts so reviewable updates are
+        // still reviewed; if rebuilding fails, the file stays patchless and is disclosed without
+        // forcing a full review or marking the review partial. Only the incremental comparison's
+        // rename path applies at `lastMarker.headSha`, never the whole-PR rename path.
+        const { previousPath: _prPreviousPath, ...candidate } = mapped;
+        artifactRebuilds.push(
+          compareFile.previous_filename !== undefined
+            ? { ...candidate, previousPath: compareFile.previous_filename }
+            : candidate,
+        );
+      }
     }
 
     files.push(mapped);
@@ -329,7 +336,7 @@ async function attachIncrementalArtifactPatches(
  */
 async function baseBranchPatches(
   client: GitHubClient,
-  { owner, repo, since, baseSha }: { owner: string; repo: string; since: string; baseSha: string | undefined },
+  { owner, repo, since, baseSha, exclude }: { owner: string; repo: string; since: string; baseSha: string | undefined; exclude?: string[] },
   comparison: CompareCommitsResult,
   prFileMap: ReadonlyMap<string, PullRequestFile>,
 ): Promise<Map<string, string>> {
@@ -338,7 +345,10 @@ async function baseBranchPatches(
     const prFile = prFileMap.get(f.filename);
     if (!prFile) return false;
     return f.patch !== undefined
-      || (prFile.patch !== undefined && (f.changes ?? 0) > 0 && isGeneratedArtifactPath(f.filename));
+      || (prFile.patch !== undefined
+        && (f.changes ?? 0) > 0
+        && isGeneratedArtifactPath(f.filename)
+        && classifyFile({ path: f.filename, status: f.status ?? prFile.status, patch: '+', changes: f.changes ?? 1 }, { exclude: [...(exclude ?? [])], isSensitivePath }) === 'review');
   });
   if (!baseSha || !needsCheck) return patches;
   let base: CompareCommitsResult | null;

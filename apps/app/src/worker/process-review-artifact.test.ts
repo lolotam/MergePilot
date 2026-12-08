@@ -7,6 +7,7 @@ const filename = 'api/openapi.json';
 
 it.each(['single-bot', 'consensus'] as const)('publishes a complete %s review with the artifact disclosure', async (mode) => {
   const setup = await panelSetup(mode === 'consensus' ? { settings: { panelMode: 'consensus' }, bots: [{ slot: 2 }] } : {});
+  setup.client.compareCommits = async ({ base }) => ({ status: 'ahead', files: [], mergeBaseSha: base });
   const listFiles = vi.mocked(setup.client.listPullRequestFilesPage);
   const sourceFiles = await listFiles({ owner: 'acme', repo: 'repo', pull_number: 7, page: 1, per_page: 100 });
   listFiles.mockResolvedValue([...sourceFiles, {
