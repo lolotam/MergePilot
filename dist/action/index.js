@@ -139081,6 +139081,38 @@ var VENDOR_SYNTHETIC_WORDS = [
   "auth",
   "api"
 ];
+var GENERIC_SYNTHETIC_WORDS = [
+  ...VENDOR_SYNTHETIC_WORDS,
+  "my",
+  "our",
+  "your",
+  "the",
+  "for",
+  "new",
+  "old",
+  "raw",
+  "bad",
+  "valid",
+  "local",
+  "unit",
+  "dev",
+  "access",
+  "refresh",
+  "session",
+  "client",
+  "server",
+  "service",
+  "app",
+  "bearer",
+  "basic",
+  "header",
+  "private",
+  "public",
+  "passwd",
+  "apikey",
+  "credential",
+  "credentials"
+];
 var GENERIC_LABEL_WORDS = /* @__PURE__ */ new Set([
   "token",
   "secret",
@@ -139102,6 +139134,7 @@ var GENERIC_LABEL_WORDS = /* @__PURE__ */ new Set([
   "raw",
   "private"
 ]);
+var GENERIC_PROSE_WORDS = /* @__PURE__ */ new Set([...GENERIC_LABEL_WORDS, ...GENERIC_SYNTHETIC_WORDS]);
 var SIMPLE_GENERIC_SHAPE_RE = /^[A-Za-z0-9_.:/-]+$/;
 var PEM_INNER_RE = /^-----BEGIN [A-Z0-9_ -]*PRIVATE KEY-----([\s\S]*?)[+ -]?-----END [A-Z0-9_ -]*PRIVATE KEY-----$/;
 var KNOWN_PREFIX_RE = /^(?:sk-ant-(?:api\d+-|oat\d+-)?|sk-proj-|sk-|AIza(?:Sy)?|(?:gh[posu]|github_pat)_|AKIA)/;
@@ -139171,13 +139204,18 @@ function ascendingRunCoverage(value, minRun) {
   }
   return covered;
 }
-function canSegmentVendorWords(lowerWord) {
+function isSyntheticDigitRun(digits) {
+  if (digits.length <= 8 || /^(\d{1,2})\1+$/.test(digits))
+    return true;
+  return ascendingRunCoverage(digits, 4) >= Math.ceil(digits.length * 0.8);
+}
+function canSegmentWords(lowerWord, words) {
   const dp = new Uint8Array(lowerWord.length + 1);
   dp[0] = 1;
   for (let i2 = 0; i2 < lowerWord.length; i2++) {
     if (dp[i2] !== 1)
       continue;
-    for (const word of VENDOR_SYNTHETIC_WORDS) {
+    for (const word of words) {
       if (lowerWord.startsWith(word, i2)) {
         dp[i2 + word.length] = 1;
       }
@@ -139185,14 +139223,18 @@ function canSegmentVendorWords(lowerWord) {
   }
   return dp[lowerWord.length] === 1;
 }
-function isVendorSyntheticBody(body) {
-  if (!/^[A-Za-z0-9_-]+$/.test(body) || !hasFixtureKeyword(body))
+function isStructuredSyntheticValue(value, shapeRe, splitRe, words) {
+  if (!shapeRe.test(value) || !hasFixtureKeyword(value))
     return false;
-  for (const alphaRun of body.split(/[0-9_-]+/)) {
+  for (const numMatch of value.matchAll(/[0-9]+/g)) {
+    if (!isSyntheticDigitRun(numMatch[0]))
+      return false;
+  }
+  for (const alphaRun of value.split(splitRe)) {
     if (!alphaRun)
       continue;
     const tokens = alphaRun.match(/[A-Z]?[a-z]+|[A-Z]+(?![a-z])/g);
-    if (!tokens || !tokens.every((token) => canSegmentVendorWords(token.toLowerCase()))) {
+    if (!tokens || !tokens.every((token) => canSegmentWords(token.toLowerCase(), words))) {
       return false;
     }
   }
@@ -139218,9 +139260,10 @@ function isSyntheticPem(rawValue) {
     return false;
   const normalized = inner.replace(/\\[rnt]/g, "\n");
   const compact = normalized.split(/\r?\n/).map((line) => line.replace(/^[+ -]/, "").replace(/^['"`+\s]+|['"`+\s]+$/g, "")).filter((line) => line && !/^[A-Za-z0-9-]+:\s/.test(line)).join("");
-  if (hasFixtureKeyword(normalized) || normalized.includes("..."))
+  if (normalized.includes("...") || compact.length < 64 || !/^[A-Za-z0-9+/=]+$/.test(compact)) {
     return true;
-  return compact.length < 64 || !/^[A-Za-z0-9+/=]+$/.test(compact);
+  }
+  return /(.)\1{11,}/.test(compact) || /^(.{1,4})\1{3,}$/.test(compact) || isStructuredSyntheticValue(compact, /^[A-Za-z0-9_-]+$/, /[0-9_-]+/, VENDOR_SYNTHETIC_WORDS);
 }
 function isSyntheticGeneric(rawValue) {
   const trimmed = rawValue.trim();
@@ -139236,16 +139279,18 @@ function isSyntheticGeneric(rawValue) {
     }
   }
   if (trimmed.length <= 24 && /^[a-z]+(?:\s+[a-z]+){1,2}$/i.test(trimmed)) {
-    if (trimmed.toLowerCase().split(/\s+/).some((w) => GENERIC_LABEL_WORDS.has(w)))
+    const words = trimmed.toLowerCase().split(/\s+/);
+    if (words.some((w) => GENERIC_LABEL_WORDS.has(w)) && words.every((w) => GENERIC_PROSE_WORDS.has(w))) {
       return true;
+    }
   }
   if (/^([A-Za-z*#_-])\1{7,}$/.test(trimmed))
     return true;
-  if (!/^\d+$/.test(trimmed) && /^(?:(.{1,4})\1{3,})$/.test(trimmed))
+  if (!/^\d+$/.test(trimmed) && /^(.{1,4})\1{3,}$/.test(trimmed))
     return true;
   if (ascendingRunCoverage(trimmed, 8) >= Math.max(8, Math.ceil(trimmed.length * 0.75)))
     return true;
-  return hasFixtureKeyword(trimmed) && SIMPLE_GENERIC_SHAPE_RE.test(trimmed);
+  return isStructuredSyntheticValue(trimmed, SIMPLE_GENERIC_SHAPE_RE, /[0-9_.:/-]+/, GENERIC_SYNTHETIC_WORDS);
 }
 function isSyntheticSecretFixture(kind, rawValue) {
   if (kind === "known")
@@ -139263,7 +139308,7 @@ function isSyntheticSecretFixture(kind, rawValue) {
     return true;
   if (ascendingRunCoverage(body, 8) >= Math.max(8, Math.ceil(body.length * 0.6)))
     return true;
-  return isVendorSyntheticBody(body);
+  return isStructuredSyntheticValue(body, /^[A-Za-z0-9_-]+$/, /[0-9_-]+/, VENDOR_SYNTHETIC_WORDS);
 }
 
 function computeLineOffsets(text) {

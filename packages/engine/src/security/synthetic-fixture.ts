@@ -20,11 +20,19 @@ const VENDOR_SYNTHETIC_WORDS: readonly string[] = [
   'password', 'passwords', 'cred', 'creds', 'value', 'values',
   'user', 'users', 'admin', 'admins', 'auth', 'api',
 ];
+const GENERIC_SYNTHETIC_WORDS: readonly string[] = [
+  ...VENDOR_SYNTHETIC_WORDS,
+  'my', 'our', 'your', 'the', 'for', 'new', 'old', 'raw', 'bad', 'valid',
+  'local', 'unit', 'dev', 'access', 'refresh', 'session', 'client', 'server',
+  'service', 'app', 'bearer', 'basic', 'header', 'private', 'public',
+  'passwd', 'apikey', 'credential', 'credentials',
+];
 const GENERIC_LABEL_WORDS = new Set([
   'token', 'secret', 'password', 'passwd', 'key', 'apikey', 'credential', 'value',
   'dummy', 'fake', 'mock', 'test', 'testing', 'sample', 'example', 'placeholder',
   'fixture', 'raw', 'private',
 ]);
+const GENERIC_PROSE_WORDS = new Set<string>([...GENERIC_LABEL_WORDS, ...GENERIC_SYNTHETIC_WORDS]);
 const SIMPLE_GENERIC_SHAPE_RE = /^[A-Za-z0-9_.:/-]+$/;
 const PEM_INNER_RE = /^-----BEGIN [A-Z0-9_ -]*PRIVATE KEY-----([\s\S]*?)[+ -]?-----END [A-Z0-9_ -]*PRIVATE KEY-----$/;
 const KNOWN_PREFIX_RE = /^(?:sk-ant-(?:api\d+-|oat\d+-)?|sk-proj-|sk-|AIza(?:Sy)?|(?:gh[posu]|github_pat)_|AKIA)/;
@@ -98,12 +106,17 @@ function ascendingRunCoverage(value: string, minRun: number): number {
   return covered;
 }
 
-function canSegmentVendorWords(lowerWord: string): boolean {
+function isSyntheticDigitRun(digits: string): boolean {
+  if (digits.length <= 8 || /^(\d{1,2})\1+$/.test(digits)) return true;
+  return ascendingRunCoverage(digits, 4) >= Math.ceil(digits.length * 0.8);
+}
+
+function canSegmentWords(lowerWord: string, words: readonly string[]): boolean {
   const dp = new Uint8Array(lowerWord.length + 1);
   dp[0] = 1;
   for (let i = 0; i < lowerWord.length; i++) {
     if (dp[i] !== 1) continue;
-    for (const word of VENDOR_SYNTHETIC_WORDS) {
+    for (const word of words) {
       if (lowerWord.startsWith(word, i)) {
         dp[i + word.length] = 1;
       }
@@ -112,12 +125,20 @@ function canSegmentVendorWords(lowerWord: string): boolean {
   return dp[lowerWord.length] === 1;
 }
 
-function isVendorSyntheticBody(body: string): boolean {
-  if (!/^[A-Za-z0-9_-]+$/.test(body) || !hasFixtureKeyword(body)) return false;
-  for (const alphaRun of body.split(/[0-9_-]+/)) {
+function isStructuredSyntheticValue(
+  value: string,
+  shapeRe: RegExp,
+  splitRe: RegExp,
+  words: readonly string[],
+): boolean {
+  if (!shapeRe.test(value) || !hasFixtureKeyword(value)) return false;
+  for (const numMatch of value.matchAll(/[0-9]+/g)) {
+    if (!isSyntheticDigitRun(numMatch[0])) return false;
+  }
+  for (const alphaRun of value.split(splitRe)) {
     if (!alphaRun) continue;
     const tokens = alphaRun.match(/[A-Z]?[a-z]+|[A-Z]+(?![a-z])/g);
-    if (!tokens || !tokens.every((token) => canSegmentVendorWords(token.toLowerCase()))) {
+    if (!tokens || !tokens.every((token) => canSegmentWords(token.toLowerCase(), words))) {
       return false;
     }
   }
@@ -152,8 +173,14 @@ function isSyntheticPem(rawValue: string): boolean {
     .map((line) => line.replace(/^[+ -]/, '').replace(/^['"`+\s]+|['"`+\s]+$/g, ''))
     .filter((line) => line && !/^[A-Za-z0-9-]+:\s/.test(line))
     .join('');
-  if (hasFixtureKeyword(normalized) || normalized.includes('...')) return true;
-  return compact.length < 64 || !/^[A-Za-z0-9+/=]+$/.test(compact);
+  if (normalized.includes('...') || compact.length < 64 || !/^[A-Za-z0-9+/=]+$/.test(compact)) {
+    return true;
+  }
+  return (
+    /(.)\1{11,}/.test(compact) ||
+    /^(.{1,4})\1{3,}$/.test(compact) ||
+    isStructuredSyntheticValue(compact, /^[A-Za-z0-9_-]+$/, /[0-9_-]+/, VENDOR_SYNTHETIC_WORDS)
+  );
 }
 
 function isSyntheticGeneric(rawValue: string): boolean {
@@ -173,12 +200,15 @@ function isSyntheticGeneric(rawValue: string): boolean {
     }
   }
   if (trimmed.length <= 24 && /^[a-z]+(?:\s+[a-z]+){1,2}$/i.test(trimmed)) {
-    if (trimmed.toLowerCase().split(/\s+/).some((w) => GENERIC_LABEL_WORDS.has(w))) return true;
+    const words = trimmed.toLowerCase().split(/\s+/);
+    if (words.some((w) => GENERIC_LABEL_WORDS.has(w)) && words.every((w) => GENERIC_PROSE_WORDS.has(w))) {
+      return true;
+    }
   }
   if (/^([A-Za-z*#_-])\1{7,}$/.test(trimmed)) return true;
-  if (!/^\d+$/.test(trimmed) && /^(?:(.{1,4})\1{3,})$/.test(trimmed)) return true;
+  if (!/^\d+$/.test(trimmed) && /^(.{1,4})\1{3,}$/.test(trimmed)) return true;
   if (ascendingRunCoverage(trimmed, 8) >= Math.max(8, Math.ceil(trimmed.length * 0.75))) return true;
-  return hasFixtureKeyword(trimmed) && SIMPLE_GENERIC_SHAPE_RE.test(trimmed);
+  return isStructuredSyntheticValue(trimmed, SIMPLE_GENERIC_SHAPE_RE, /[0-9_.:/-]+/, GENERIC_SYNTHETIC_WORDS);
 }
 
 /**
@@ -195,5 +225,5 @@ export function isSyntheticSecretFixture(kind: string, rawValue: string): boolea
   if (kind === 'aws' && body.endsWith('EXAMPLE')) return true;
   if (/(.)\1{11,}/.test(body) || /^(.{1,4})\1{3,}$/.test(body)) return true;
   if (ascendingRunCoverage(body, 8) >= Math.max(8, Math.ceil(body.length * 0.6))) return true;
-  return isVendorSyntheticBody(body);
+  return isStructuredSyntheticValue(body, /^[A-Za-z0-9_-]+$/, /[0-9_-]+/, VENDOR_SYNTHETIC_WORDS);
 }

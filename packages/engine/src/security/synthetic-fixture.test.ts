@@ -192,5 +192,39 @@ describe('synthetic fixture detection and placeholder redaction (B26 / B12)', ()
     const concatSynthetic = ['ghp', 'test', 'fakekey1234567890'].join('_');
     expect(isSyntheticSecretFixture('openai', camelSynthetic)).toBe(true);
     expect(isSyntheticSecretFixture('github', concatSynthetic)).toBe(true);
+
+    const pemStart = ['-----BEGIN', 'RSA', 'PRIVATE', 'KEY-----'].join(' ');
+    const pemEnd = ['-----END', 'RSA', 'PRIVATE', 'KEY-----'].join(' ');
+    const realPemBody = 'MIIBVgIBADANBgkqhkiG9w0BAQEFAASCAUAwggE8AgEAAkEAq7x9Z2rK8wLp5nM3';
+    const mixedGenericRand = ['test', 'R8nK3vMp9Qx2Lw7Zt4Jc6Hb1'].join('-');
+    const mixedGenericDigits = ['test', '73928164057392816405'].join('-');
+    const mixedProseSecret = ['secret', 'horse', 'battery'].join(' ');
+    const pemHeaderTest = `${pemStart}\nProc-Type: 4,test\n${realPemBody}\n${pemEnd}`;
+
+    expect(isSyntheticSecretFixture('generic', mixedGenericRand)).toBe(false);
+    expect(isSyntheticSecretFixture('generic', mixedGenericDigits)).toBe(false);
+    expect(isSyntheticSecretFixture('generic', mixedProseSecret)).toBe(false);
+    expect(isSyntheticSecretFixture('pem', pemHeaderTest)).toBe(false);
+
+    const mixedGenericPatch = [
+      '@@ -1,0 +1,7 @@',
+      `+${keyWord('pass', 'word')} = "${mixedGenericRand}"`,
+      `+${keyWord('pass', 'word')} = "${mixedGenericDigits}"`,
+      `+${keyWord('pass', 'word')} = "${mixedProseSecret}"`,
+      ...pemHeaderTest.split('\n').map((l) => `+${l}`),
+    ].join('\n');
+    const mixedGenericResult = redactPatches(
+      [{ path: 'src/auth.test.ts', patch: mixedGenericPatch }],
+      [],
+    );
+    expect(mixedGenericResult.securityFindings).toHaveLength(4);
+
+    const structuredDummy = ['dummy', 'client', 'secret', '123'].join('_');
+    expect(isSyntheticSecretFixture('generic', structuredDummy)).toBe(true);
+    const cleanStructured = redactPatches(
+      [{ path: 'src/auth.test.ts', patch: `@@ -1,0 +1,1 @@\n+${keyWord('sec', 'ret')}: "${structuredDummy}"` }],
+      [],
+    );
+    expect(cleanStructured.securityFindings).toEqual([]);
   });
 });
