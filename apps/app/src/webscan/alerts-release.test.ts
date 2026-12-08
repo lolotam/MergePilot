@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { RetainedOccurrence, Severity, Validation } from '@mergepilot/webscan';
-import { MAX_ALERT_EPISODES_PER_SITE } from './alerts-episodes.js';
+import { AlertEpisodeOverflowError, MAX_ALERT_EPISODES_PER_SITE } from './alerts-episodes.js';
 import { evaluateAlertEpisodes } from './alerts.js';
+import type { AlertEvaluationInput } from './alerts-types.js';
 import {
   DASHBOARD_BASE_URL,
   day,
@@ -16,7 +17,7 @@ import {
  * How a resolved episode releases its slot (ADR-0052 section 8).
  *
  * A resolved episode whose issue was requested keeps its slot until the caller reports
- * what that issue is, and it is not the first one to go when a state is capped.
+ * what that issue is. Oversized legacy state is quarantined without selecting any eviction.
  */
 
 /** The thresholds that let every group of the fixtures open an issue. */
@@ -113,7 +114,7 @@ describe('the release of the slot of a resolved episode', () => {
     expect(admitted.has(issueKeyOf(MAX_ALERT_EPISODES_PER_SITE))).toBe(true);
   });
 
-  it.each(['none', 'missing'] as const)('does not drop a resolved episode that owes a comment with issue state %s when a state beyond the bound is capped', (issueState) => {
+  it.each(['none', 'missing'] as const)('quarantines oversized state containing an owed comment with issue state %s', (issueState) => {
     const seeded = runAlertScenario(
       [
         {
@@ -147,7 +148,7 @@ describe('the release of the slot of a resolved episode', () => {
       },
     ];
 
-    const evaluation = evaluateAlertEpisodes({
+    const input: AlertEvaluationInput = {
       trigger: 'scheduled',
       now: day(2),
       siteId: SITE_ID,
@@ -162,15 +163,15 @@ describe('the release of the slot of a resolved episode', () => {
       ],
       exceptions: [],
       issueStates: [],
-    });
+    };
 
-    const keptKeys = new Set(evaluation.episodes.map((episode) => episode.episodeKey));
-    expect(evaluation.episodes).toHaveLength(MAX_ALERT_EPISODES_PER_SITE);
-    expect(keptKeys.has(owing.episodeKey)).toBe(true);
+    const original = JSON.stringify(input.episodes);
+    expect(() => evaluateAlertEpisodes(input)).toThrowError(AlertEpisodeOverflowError);
+    expect(JSON.stringify(input.episodes)).toBe(original);
   });
 
 
-  it('keeps an episode whose replacement of a missing issue was requested', () => {
+  it('quarantines oversized state containing a requested replacement', () => {
     const seeded = runAlertScenario(
       [
         {
@@ -206,7 +207,7 @@ describe('the release of the slot of a resolved episode', () => {
       issueRequested: false,
     };
 
-    const evaluation = evaluateAlertEpisodes({
+    const input: AlertEvaluationInput = {
       trigger: 'manual',
       now: day(2),
       siteId: SITE_ID,
@@ -218,15 +219,14 @@ describe('the release of the slot of a resolved episode', () => {
       ),
       exceptions: [],
       issueStates: withIssue.map((episode) => ({ episodeKey: episode.episodeKey, state: 'open' as const })),
-    });
+    };
 
-    const keptKeys = new Set(evaluation.episodes.map((episode) => episode.episodeKey));
-    expect(evaluation.episodes).toHaveLength(MAX_ALERT_EPISODES_PER_SITE);
-    expect(keptKeys.has('a-replacement-requested')).toBe(true);
-    expect(keptKeys.has('z-without-issue')).toBe(false);
+    const original = JSON.stringify(input.episodes);
+    expect(() => evaluateAlertEpisodes(input)).toThrowError(AlertEpisodeOverflowError);
+    expect(JSON.stringify(input.episodes)).toBe(original);
   });
 
-  it('keeps a requested replacement even when it is reported missing again', () => {
+  it('quarantines oversized state without rewriting a repeatedly missing replacement', () => {
     const seeded = runAlertScenario(
       [
         {
@@ -246,9 +246,6 @@ describe('the release of the slot of a resolved episode', () => {
       issueState: 'open' as const,
       issueRequested: true,
     }));
-    // Stored as missing with a replacement requested; the caller reports it missing again. It was
-    // requested exactly once and may exist, so it keeps its protection. Its key sorts last among
-    // equals, so only the rank (not the tie-break) can decide.
     const replacing = {
       ...template,
       episodeKey: 'z-replacement-requested',
@@ -259,13 +256,12 @@ describe('the release of the slot of a resolved episode', () => {
       ...template,
       episodeKey: '0-other',
       issueKey: issueKeyOf(MAX_ALERT_EPISODES_PER_SITE),
-      // The member of its own group, so the evaluation leaves the episode unchanged (same age).
       occurrenceKeys: [`occurrence-${String(MAX_ALERT_EPISODES_PER_SITE).padStart(2, '0')}`],
       issueState: 'open' as const,
       issueRequested: true,
     };
 
-    const evaluation = evaluateAlertEpisodes({
+    const input: AlertEvaluationInput = {
       trigger: 'manual',
       now: day(2),
       siteId: SITE_ID,
@@ -281,13 +277,11 @@ describe('the release of the slot of a resolved episode', () => {
         { episodeKey: other.episodeKey, state: 'open' as const },
         { episodeKey: replacing.episodeKey, state: 'missing' as const },
       ],
-    });
+    };
 
-    const keptKeys = new Set(evaluation.episodes.map((episode) => episode.episodeKey));
-    expect(evaluation.episodes).toHaveLength(MAX_ALERT_EPISODES_PER_SITE);
-    // The replacement stays; an ordinary episode goes first among equals.
-    expect(keptKeys.has('z-replacement-requested')).toBe(true);
-    expect(keptKeys.has('0-other')).toBe(false);
+    const original = JSON.stringify(input.episodes);
+    expect(() => evaluateAlertEpisodes(input)).toThrowError(AlertEpisodeOverflowError);
+    expect(JSON.stringify(input.episodes)).toBe(original);
   });
 
   it.each([
@@ -296,7 +290,7 @@ describe('the release of the slot of a resolved episode', () => {
     { trigger: 'manual', label: 'confirmed missing', requested: true, observed: 'missing' },
     { trigger: 'scheduled', label: 'confirmed missing', requested: true, observed: 'missing' },
   ] as const)(
-    'drops an episode without an issue before an unresolved one that has an issue ($label, $trigger scan)',
+    'quarantines oversized state regardless of issue protection ($label, $trigger scan)',
     ({ trigger, requested, observed }) => {
     const seeded = runAlertScenario(
       [
@@ -312,7 +306,6 @@ describe('the release of the slot of a resolved episode', () => {
     );
     const template = seeded.episodes[0];
     if (template === undefined) throw new Error('the seed holds no episode');
-    // Every episode of the state has an issue behind it, except one that never requested any.
     const withIssue = seeded.episodes.map((episode) => ({
       ...episode,
       issueState: 'open' as const,
@@ -326,9 +319,8 @@ describe('the release of the slot of a resolved episode', () => {
       issueRequested: requested,
     };
 
-    // On a scheduled scan the episode without an issue is offered an open-issue: a request for
-    // an issue that does not exist yet, which must not protect it from the cap.
-    const evaluation = evaluateAlertEpisodes({
+    // Quarantine must precede any scheduled open-issue proposal, regardless of issue protection.
+    const input: AlertEvaluationInput = {
       trigger,
       now: day(2),
       siteId: SITE_ID,
@@ -341,19 +333,15 @@ describe('the release of the slot of a resolved episode', () => {
       exceptions: [],
       issueStates: [
         ...withIssue.map((episode) => ({ episodeKey: episode.episodeKey, state: 'open' as const })),
-        // A confirmed missing issue is no issue behind the episode, even if one was requested.
         ...(observed === undefined
           ? []
           : [{ episodeKey: withoutIssue.episodeKey, state: observed }]),
       ],
-    });
+    };
 
-    const keptKeys = new Set(evaluation.episodes.map((episode) => episode.episodeKey));
-    expect(evaluation.episodes).toHaveLength(MAX_ALERT_EPISODES_PER_SITE);
-    // The one without an issue goes; every episode with an issue behind it stays, so no
-    // group can open a second issue under a new marker.
-    expect(keptKeys.has('episode-without-issue')).toBe(false);
-    expect(withIssue.every((episode) => keptKeys.has(episode.episodeKey))).toBe(true);
+    const original = JSON.stringify(input.episodes);
+    expect(() => evaluateAlertEpisodes(input)).toThrowError(AlertEpisodeOverflowError);
+    expect(JSON.stringify(input.episodes)).toBe(original);
     },
   );
 });

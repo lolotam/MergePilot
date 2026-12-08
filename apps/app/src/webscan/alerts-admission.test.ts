@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { RetainedOccurrence, Severity, Validation } from '@mergepilot/webscan';
-import { MAX_ALERT_EPISODES_PER_SITE } from './alerts-episodes.js';
+import { AlertEpisodeOverflowError, MAX_ALERT_EPISODES_PER_SITE } from './alerts-episodes.js';
 import { evaluateAlertEpisodes } from './alerts.js';
+import type { AlertEvaluationInput } from './alerts-types.js';
 import {
   actionsOfKind,
   DASHBOARD_BASE_URL,
@@ -329,7 +330,7 @@ describe('the admission of the episodes of the website scanner', () => {
     expect(actionsOfKind(scenario.actions[3] ?? [], 'fixed-comment')).toHaveLength(1);
   });
 
-  it('opens no issue for an existing episode that a state beyond the bound drops', () => {
+  it('quarantines oversized state before proposing an issue for an unnotified episode', () => {
     // A state written before the bound existed: one episode more than a site may keep, none notified.
     const seeded = runAlertScenario(
       [
@@ -356,7 +357,7 @@ describe('the admission of the episodes of the website scanner', () => {
       },
     ];
 
-    const evaluation = evaluateAlertEpisodes({
+    const input: AlertEvaluationInput = {
       trigger: 'scheduled',
       now: day(2),
       siteId: SITE_ID,
@@ -368,17 +369,11 @@ describe('the admission of the episodes of the website scanner', () => {
       ),
       exceptions: [],
       issueStates: [],
-    });
+    };
 
-    const keptKeys = new Set(evaluation.episodes.map((episode) => episode.episodeKey));
-    expect(evaluation.episodes).toHaveLength(MAX_ALERT_EPISODES_PER_SITE);
-    // Every action belongs to an episode that is persisted: nothing is opened and then forgotten.
-    expect(evaluation.actions.every((action) => keptKeys.has(action.episodeKey))).toBe(true);
-    expect(keptKeys.has(`extra-episode-${extraIndex}`)).toBe(false);
-    // The scan opens one issue, and it opens the issue of an episode the state keeps.
-    const opened = actionsOfKind(evaluation.actions, 'open-issue');
-    expect(opened).toHaveLength(1);
-    expect(keptKeys.has(opened[0]?.episodeKey ?? '')).toBe(true);
+    const original = JSON.stringify(input.episodes);
+    expect(() => evaluateAlertEpisodes(input)).toThrowError(AlertEpisodeOverflowError);
+    expect(JSON.stringify(input.episodes)).toBe(original);
   });
 
   it('refuses the group with the last issue key when the groups are of the same level', () => {
@@ -401,14 +396,14 @@ describe('the admission of the episodes of the website scanner', () => {
     expect(admitted.has(issueKeyOf(MAX_ALERT_EPISODES_PER_SITE))).toBe(false);
   });
 
-  it('keeps the episode whose comment is owed and drops another one instead', () => {
+  it('quarantines oversized state without dropping any episode or owed comment', () => {
     // A state written before the bound existed: one episode more than a site may keep.
     const episodes = Array.from(
       { length: MAX_ALERT_EPISODES_PER_SITE + 1 },
       (_value, index) => carriedEpisode(index),
     );
 
-    const evaluation = evaluateAlertEpisodes({
+    const input: AlertEvaluationInput = {
       trigger: 'scheduled',
       now: day(2),
       siteId: SITE_ID,
@@ -423,14 +418,10 @@ describe('the admission of the episodes of the website scanner', () => {
       ],
       exceptions: [],
       issueStates: [],
-    });
+    };
 
-    const keptKeys = new Set(evaluation.episodes.map((episode) => episode.episodeKey));
-    expect(evaluation.episodes).toHaveLength(MAX_ALERT_EPISODES_PER_SITE);
-    // The episode that owes a comment keeps its slot: another episode goes.
-    expect(keptKeys.has('ep-0')).toBe(true);
-    expect(keptKeys.has('ep-1')).toBe(false);
-    // The comment is offered, because the episode it belongs to is still there.
-    expect(actionsOfKind(evaluation.actions, 'fixed-comment')).toHaveLength(1);
+    const original = JSON.stringify(input.episodes);
+    expect(() => evaluateAlertEpisodes(input)).toThrowError(AlertEpisodeOverflowError);
+    expect(JSON.stringify(input.episodes)).toBe(original);
   });
 });
