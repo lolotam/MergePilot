@@ -25,7 +25,7 @@ const GENERIC_SYNTHETIC_WORDS: readonly string[] = [
   'my', 'our', 'your', 'the', 'for', 'new', 'old', 'raw', 'bad', 'valid',
   'local', 'unit', 'dev', 'access', 'refresh', 'session', 'client', 'server',
   'service', 'app', 'bearer', 'basic', 'header', 'private', 'public',
-  'passwd', 'apikey', 'credential', 'credentials',
+  'passwd', 'apikey', 'credential', 'credentials', 'data', 'base', 'pem', 'rsa',
 ];
 const GENERIC_LABEL_WORDS = new Set([
   'token', 'secret', 'password', 'passwd', 'key', 'apikey', 'credential', 'value',
@@ -34,7 +34,7 @@ const GENERIC_LABEL_WORDS = new Set([
 ]);
 const GENERIC_PROSE_WORDS = new Set<string>([...GENERIC_LABEL_WORDS, ...GENERIC_SYNTHETIC_WORDS]);
 const SIMPLE_GENERIC_SHAPE_RE = /^[A-Za-z0-9_.:/-]+$/;
-const PEM_INNER_RE = /^-----BEGIN [A-Z0-9_ -]*PRIVATE KEY-----([\s\S]*?)[+ -]?-----END [A-Z0-9_ -]*PRIVATE KEY-----$/;
+const PEM_INNER_RE = /^-----BEGIN [A-Z0-9_ -]*PRIVATE KEY-----([\s\S]*?)-----END [A-Z0-9_ -]*PRIVATE KEY-----$/;
 const PEM_TAIL_BOUNDARY_RE = /^(?:\\[rnt])*['"`]\s*[+,]?$/;
 const PEM_HEAD_BOUNDARY_RE = /^[+,]?\s*[bBrR]?['"`](?:\\[rnt])*$/;
 const PEM_QUOTED_LINE_RE = /^(?:\+\s*)?[bBrR]?(['"`])([A-Za-z0-9+/=_.:\\ -]*)\1(?:\s*[+,])?$/;
@@ -170,7 +170,16 @@ export function isTestOrFixturePath(path: string): boolean {
 function isSyntheticPem(rawValue: string): boolean {
   const inner = PEM_INNER_RE.exec(rawValue.trim())?.[1];
   if (!inner) return false;
-  const trimmedLines = inner.split(/\r?\n/).map((line) => line.replace(/^[+ -]/, '').trim());
+  const rawLines = inner.split(/\r?\n/);
+  const lastRaw = rawLines[rawLines.length - 1] ?? '';
+  const hasDiffPrefix =
+    rawLines.length >= 2 &&
+    lastRaw.length > 0 &&
+    /^[+ -]/.test(lastRaw) &&
+    rawLines.slice(1).every((l) => l.length === 0 || /^[+ -]/.test(l));
+  const trimmedLines = rawLines.map((line, idx) =>
+    (hasDiffPrefix && idx > 0 && line.length > 0 ? line.slice(1) : line).trim(),
+  );
   const firstLine = trimmedLines[0] ?? '';
   const lastLine = trimmedLines[trimmedLines.length - 1] ?? '';
   const quotedBlock =
@@ -196,7 +205,7 @@ function isSyntheticPem(rawValue: string): boolean {
   const pieces: string[] = [];
   for (const entry of unwrappedLines) {
     for (const part of entry.replace(/\\r\\n|\\[rnt]/g, '\n').split('\n')) {
-      const clean = part.replace(/^[+ -]/, '').trim();
+      const clean = part.trim();
       if (!clean || /^(?:Proc-Type|DEK-Info):\s/i.test(clean)) continue;
       if (!/^[A-Za-z0-9+/=_.-]+$/.test(clean)) return false;
       pieces.push(clean);
@@ -208,7 +217,7 @@ function isSyntheticPem(rawValue: string): boolean {
   if (compact.includes('.')) {
     return /^[A-Za-z0-9+/=_-]{0,24}\.{3}[A-Za-z0-9+/=_-]{0,24}$/.test(compact);
   }
-  if (compact.length < 64) {
+  if (compact.length <= 16) {
     return (
       /^[A-Za-z0-9+/=]+$/.test(compact) ||
       isStructuredSyntheticValue(compact, /^[A-Za-z0-9_-]+$/, /[0-9_-]+/, GENERIC_SYNTHETIC_WORDS)

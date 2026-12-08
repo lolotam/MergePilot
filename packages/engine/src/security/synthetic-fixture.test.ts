@@ -286,5 +286,20 @@ describe('synthetic fixture detection and placeholder redaction (B26 / B12)', ()
     ].join('\n');
     expect(redactPatches([{ path: 'tests/test_auth.py', patch: shortPyFakePem }], []).securityFindings).toEqual([]);
     expect(isSyntheticSecretFixture('pem', `${genericPemBegin}\nMIIE...\n${genericPemEnd}`)).toBe(true);
+
+    const edLine1 = 'MC4CAQAwBQYDK2VwBCIEIH8x9Z2rK8wL';
+    const edLine2 = '+7z9K2vMp9Qx2Lw7Zt4Jc6Hb1R8nK3vM';
+    expect(isSyntheticSecretFixture('pem', `${genericPemBegin}\n${edLine1}\n${edLine2}\n${genericPemEnd}`)).toBe(false);
+    expect(isSyntheticSecretFixture('pem', `${genericPemBegin}\\n${edLine1}\\n${edLine2}\\n${genericPemEnd}`)).toBe(false);
+    const edDiffPatch = [
+      '@@ -1,0 +1,4 @@',
+      `+${genericPemBegin}`,
+      `+${edLine1}`,
+      `+${edLine2}`,
+      `+${genericPemEnd}`,
+    ].join('\n');
+    const edPatchRes = redactPatches([{ path: 'src/auth.test.ts', patch: edDiffPatch }], []);
+    expect(edPatchRes.securityFindings).toHaveLength(1);
+    expect(edPatchRes.securityFindings[0]!.evidence).toBe('[REDACTED:pem]');
   });
 });
