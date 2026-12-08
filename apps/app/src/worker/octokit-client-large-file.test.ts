@@ -32,3 +32,31 @@ it('can read Contents with a client that has no blobs endpoint', async () => {
   const client = clientWith(largeFile, {});
   expect(await client.getFileContent({ ...params, maxBytes: size })).toBeNull();
 });
+
+it('captures mergeBaseSha from the first compare page (#181)', async () => {
+  const compareCommitsWithBasehead = vi
+    .fn()
+    .mockResolvedValueOnce({
+      data: {
+        status: 'ahead',
+        total_commits: 2,
+        merge_base_commit: { sha: 'merge-base-1' },
+        files: Array.from({ length: 100 }, (_, i) => ({ filename: `src/f${i}.ts` })),
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        status: 'ahead',
+        total_commits: 2,
+        merge_base_commit: { sha: 'should-not-overwrite' },
+        files: [{ filename: 'src/last.ts' }],
+      },
+    });
+  const client = wrapOctokit({
+    rest: { repos: { getContent: async () => ({ data: {} }), compareCommitsWithBasehead } },
+  } as OctokitLike);
+
+  const result = await client.compareCommits({ owner: 'org', repo: 'project', base: 'base', head: 'head' });
+  expect(result).toMatchObject({ status: 'ahead', totalCommits: 2, mergeBaseSha: 'merge-base-1' });
+  expect(result?.files).toHaveLength(101);
+});

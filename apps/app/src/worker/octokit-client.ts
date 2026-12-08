@@ -81,7 +81,7 @@ export interface OctokitLike {
         basehead: string;
         page?: number;
         per_page?: number;
-      }): Promise<{ data: { status: string; total_commits?: number; files?: unknown[] } }>;
+      }): Promise<{ data: { status: string; total_commits?: number; merge_base_commit?: { sha?: string }; files?: unknown[] } }>;
       getCollaboratorPermissionLevel?(params: {
         owner: string;
         repo: string;
@@ -258,6 +258,7 @@ export function wrapOctokit(octokit: OctokitLike): GitHubClient {
         let page = 1;
         let status: CompareCommitsStatus = 'identical';
         let totalCommits: number | undefined;
+        let mergeBaseSha: string | undefined;
         const allFiles: GitHubPullRequestFile[] = [];
 
         while (true) {
@@ -273,6 +274,7 @@ export function wrapOctokit(octokit: OctokitLike): GitHubClient {
           if (response.data.total_commits !== undefined) {
             totalCommits = response.data.total_commits;
           }
+          if (page === 1) mergeBaseSha = response.data.merge_base_commit?.sha;
           const pageFiles = (response.data.files ?? []) as GitHubPullRequestFile[];
           allFiles.push(...pageFiles);
 
@@ -286,6 +288,7 @@ export function wrapOctokit(octokit: OctokitLike): GitHubClient {
           status,
           files: allFiles,
           ...(totalCommits !== undefined ? { totalCommits } : {}),
+          ...(mergeBaseSha !== undefined ? { mergeBaseSha } : {}),
         };
       } catch (error: unknown) {
         if (

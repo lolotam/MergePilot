@@ -119,6 +119,7 @@ describe('rebuildMissingPatches (ADR-0045)', () => {
 
   it('never fails the review when a read throws', async () => {
     const client = {
+      compareCommits: async ({ base }: { base: string }) => ({ status: 'ahead' as const, files: [], mergeBaseSha: base }),
       getFileContent: async () => {
         throw new Error('contents API is down');
       },
@@ -160,6 +161,7 @@ describe('rebuildMissingPatches (ADR-0045)', () => {
     let running = 0;
     let peak = 0;
     const client = {
+      compareCommits: async ({ base }: { base: string }) => ({ status: 'ahead' as const, files: [], mergeBaseSha: base }),
       getFileContent: async () => {
         running++;
         peak = Math.max(peak, running);
@@ -213,20 +215,34 @@ describe('rebuildMissingPatches (ADR-0045)', () => {
     expect(result.rebuilt).toEqual(['src/a.ts']);
   });
 
-  it('falls back to the base branch tip when the comparison fails', async () => {
+  it.each([
+    ['throws', 'fail'],
+    ['returns null', 'null'],
+    ['omits mergeBaseSha', {}],
+    ['is missing on the client', 'absent'],
+  ] as const)('skips base-dependent rebuilds without reading base tip when compareCommits %s (#181)', async (_label, compare) => {
     const { client, reads } = fakeClient(
-      { 'base-sha:src/a.ts': BASE, 'head-sha:src/a.ts': HEAD },
+      { 'base-sha:src/a.ts': BASE, 'head-sha:src/a.ts': HEAD, 'head-sha:src/new.ts': 'line 1\n' },
       {},
-      'fail',
+      compare,
     );
     const files: PullRequestFile[] = [
       { path: 'src/a.ts', status: 'modified', additions: 1, deletions: 1, changes: 2 },
+      { path: 'src/r.ts', status: 'renamed', previousPath: 'src/old-r.ts', additions: 1, deletions: 1, changes: 2 },
+      { path: 'src/new.ts', status: 'added', additions: 1, deletions: 0, changes: 1 },
     ];
 
     const result = await rebuildMissingPatches(client, files, OPTS);
 
-    expect(reads).toEqual(['base-sha:src/a.ts', 'head-sha:src/a.ts']);
-    expect(result.rebuilt).toEqual(['src/a.ts']);
+    expect(reads).toEqual(['head-sha:src/new.ts']);
+    expect(result.rebuilt).toEqual(['src/new.ts']);
+    expect(result.files[0]!.patch).toBeUndefined();
+    expect(result.files[1]!.patch).toBeUndefined();
+    expect(result.files[2]!.patch).toBe('@@ -0,0 +1,1 @@\n+line 1');
+    expect(result.failed).toEqual([
+      { path: 'src/a.ts', reason: 'merge base unavailable' },
+      { path: 'src/r.ts', reason: 'merge base unavailable' },
+    ]);
   });
 
   it('never compares when no candidate reads the base', async () => {

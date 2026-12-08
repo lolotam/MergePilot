@@ -2,14 +2,14 @@ import type { CompareCommitsParams, GitHubClient, GetFileContentParams } from '.
 
 export const OPTS = { owner: 'o', repo: 'r', baseSha: 'base-sha', headSha: 'head-sha' };
 
-/** What the fake comparison answers: a merge base, or a failure. */
-export type FakeCompare = { mergeBaseSha?: string } | 'fail';
+/** What the fake comparison answers: a merge base, a null/empty result, a failure, or absent method. */
+export type FakeCompare = { mergeBaseSha?: string } | 'fail' | 'null' | 'absent';
 
 /** A client whose contents API answers from a map of `ref:path` to content. */
 export function fakeClient(
   contents: Record<string, string>,
   listings: Record<string, string[]> = {},
-  compare?: FakeCompare,
+  compare: FakeCompare = { mergeBaseSha: OPTS.baseSha },
 ): { client: GitHubClient; reads: string[]; lists: string[]; compares: string[] } {
   const reads: string[] = [];
   const lists: string[] = [];
@@ -23,11 +23,12 @@ export function fakeClient(
       lists.push(`${ref}:${path}`);
       return listings[`${ref}:${path}`] ?? null;
     },
-    ...(compare
+    ...(compare !== 'absent'
       ? {
           async compareCommits({ base, head }: CompareCommitsParams) {
             compares.push(`${base}...${head}`);
             if (compare === 'fail') throw new Error('the comparison failed');
+            if (compare === 'null') return null;
             return {
               status: 'ahead' as const,
               files: [],

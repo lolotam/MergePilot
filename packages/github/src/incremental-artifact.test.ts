@@ -114,7 +114,30 @@ it('keeps the rebuilt incremental patch unfiltered when the whole-PR patch is un
 });
 
 it('falls back to the full review if a hand-written file has no compare patch', async () => {
-  const result = await select('spec.md');
+  const result = await select('spec.md', { exclude: ['docs/**'] });
   expect(result).toMatchObject({ mode: 'full', reason: 'the new changes of spec.md are too large for the compare API' });
   expect(result.files[0]?.patch).toContain('+after');
+});
+
+it('stays incremental when a patchless compare file is excluded or skipped as generated (#180)', async () => {
+  const getFileContent = vi.fn();
+  for (const [path, status] of [
+    ['docs/huge-spec.md', 'modified'],
+    ['pnpm-lock.yaml', 'modified'],
+    ['dist/bundle.js', 'modified'],
+    ['assets/app.min.js', 'modified'],
+    ['.env.local', 'modified'],
+    ['src/deleted.ts', 'removed'],
+  ] as const) {
+    const result = await select(path, {
+      prFile: { status },
+      compareFile: { status },
+      exclude: ['docs/**'],
+      getFileContent,
+    });
+    expect(result.mode).toBe('incremental');
+    expect(result.files.map((f) => f.path)).toEqual([path]);
+    expect(result.files[0]?.patch).toBeUndefined();
+  }
+  expect(getFileContent).not.toHaveBeenCalled();
 });
