@@ -222,12 +222,13 @@ export async function runReview(input: RunReviewInput): Promise<ReviewRunResult>
   const promptConfig = { ...config, review: { ...reviewCfg, pathInstructions: redactedPathInstructions } };
 
   // Redact patches; a secret on an added line becomes a security finding.
-  const { files: redactedReviewableFiles, securityFindings } = redactPatches(reviewableFiles, knownSecrets);
+  const { files: redactedReviewableFiles, securityFindings, genericOrdinals } = redactPatches(reviewableFiles, knownSecrets);
 
   // Repository context, redacted with the same secrets; each call gets its own share (ADR-0029).
   const context = new ContextPlan(input.contextFiles ?? [], {
     exclude: reviewCfg.exclude,
     knownSecrets,
+    genericOrdinals,
     reviewedPaths: redactedReviewableFiles.map((f) => f.path),
     contextTokens: reviewCfg.contextTokens ?? DEFAULT_CONTEXT_TOKENS,
     batchTokens: limits.batchTokens,

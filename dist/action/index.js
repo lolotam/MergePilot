@@ -139032,6 +139032,79 @@ function responseSchemaInstruction(schema) {
 ${JSON.stringify(schema)}`;
 }
 
+var TEST_PATH_RE = /(?:^|\/)(?:__tests__|__mocks__|__fixtures__|test|tests|fixtures)\/|\.(?:test|spec|fixtures?)\.[cm]?[jt]sx?$/i;
+var REDACTED_MARKER_RE = /^\[REDACTED(?::[^\]]+)?\]$/i;
+var STAR_REDACTED_RE = /^\*{3,}REDACTED\*{3,}$/i;
+var ANGLE_PLACEHOLDER_RE = /^<[A-Za-z0-9_.:-]+>$/;
+var ENV_PLACEHOLDER_RE = /^(?:\$\{[A-Za-z0-9_.:?-]+\}|\$[A-Z][A-Z0-9_]{2,}|\{\{\s*[A-Za-z0-9_.-]+\s*\}\})$/;
+var MASK_RUN_RE = /^([*xX0#._-])\1{7,}$/;
+var FIXTURE_WORD_RE = /(?:test|fake|mock|dummy|sample|example|placeholder|fixture|invalid|malformed|expired|revoked|stub|synthetic)/i;
+var PLAIN_PROSE_RE = /^[a-z]+(?:\s+[a-z]+)+$/i;
+var PEM_INNER_RE = /^-----BEGIN [A-Z0-9_ -]*PRIVATE KEY-----([\s\S]*?)-----END [A-Z0-9_ -]*PRIVATE KEY-----$/;
+var KNOWN_PREFIX_RE = /^(?:sk-ant-(?:api\d+-|oat\d+-)?|sk-proj-|sk-|AIza(?:Sy)?|(?:gh[posu]|github_pat)_|AKIA)/;
+var ALPHANUM_SEQUENCE = "0123456789abcdefghijklmnopqrstuvwxyz";
+function stripTemplateExpressions(raw) {
+  let out = "";
+  let i2 = 0;
+  while (i2 < raw.length) {
+    if (raw[i2] === "$" && raw[i2 + 1] === "{") {
+      let depth2 = 1;
+      i2 += 2;
+      while (i2 < raw.length && depth2 > 0) {
+        if (raw[i2] === "{")
+          depth2++;
+        else if (raw[i2] === "}")
+          depth2--;
+        i2++;
+      }
+      continue;
+    }
+    out += raw[i2];
+    i2++;
+  }
+  return out;
+}
+function hasAscendingRun(value, minRun) {
+  const lower2 = value.toLowerCase();
+  for (let i2 = 0; i2 <= lower2.length - minRun; i2++) {
+    if (ALPHANUM_SEQUENCE.includes(lower2.slice(i2, i2 + minRun)))
+      return true;
+  }
+  return false;
+}
+function isNonSecretGenericValue(val, quote) {
+  if (quote === "`" && val.includes("${")) {
+    const staticText = stripTemplateExpressions(val).replace(/^\s*(?:Bearer|Basic)\s+/i, "");
+    const staticAlnumCount = (staticText.match(/[A-Za-z0-9]/g) ?? []).length;
+    if (staticAlnumCount < 8)
+      return true;
+  }
+  const trimmed = val.trim();
+  return REDACTED_MARKER_RE.test(trimmed) || STAR_REDACTED_RE.test(trimmed) || ANGLE_PLACEHOLDER_RE.test(trimmed) || ENV_PLACEHOLDER_RE.test(trimmed) || MASK_RUN_RE.test(trimmed);
+}
+function isTestOrFixturePath(path12) {
+  return TEST_PATH_RE.test(path12.replace(/\\/g, "/"));
+}
+function isSyntheticSecretFixture(kind, rawValue) {
+  if (kind === "known")
+    return false;
+  if (FIXTURE_WORD_RE.test(rawValue))
+    return true;
+  if (kind === "generic" && PLAIN_PROSE_RE.test(rawValue.trim()))
+    return true;
+  if (kind === "pem") {
+    const inner = PEM_INNER_RE.exec(rawValue.trim())?.[1];
+    if (!inner)
+      return true;
+    const compact = inner.replace(/\s+/g, "");
+    return compact.length < 44 || !/^[A-Za-z0-9+/=]+$/.test(compact);
+  }
+  const body = rawValue.replace(KNOWN_PREFIX_RE, "");
+  if (/(.)\1{7,}/.test(body) || /^(?:(.{1,4})\1{3,})$/.test(body))
+    return true;
+  return hasAscendingRun(body, 8);
+}
+
 function computeLineOffsets(text) {
   const offsets = [0];
   for (let i2 = 0; i2 < text.length; i2++) {
@@ -139069,6 +139142,19 @@ var TOKEN_PATTERNS = [
   { regex: /(?<![A-Za-z0-9_])(?:gh[posu]|github_pat)_[A-Za-z0-9_]{8,}(?![A-Za-z0-9_])/g, kind: "github", priority: 50 },
   { regex: /(?<![A-Z0-9])AKIA[A-Z0-9]{16}(?![A-Z0-9])/g, kind: "aws", priority: 50 }
 ];
+var MAX_GENERIC_ORDINALS = 256;
+function genericReplacementFor(rawValue, ordinals) {
+  if (!ordinals)
+    return "[REDACTED:generic]";
+  let ordinal = ordinals.get(rawValue);
+  if (ordinal === void 0) {
+    if (ordinals.size >= MAX_GENERIC_ORDINALS)
+      return "[REDACTED:generic]";
+    ordinal = ordinals.size + 1;
+    ordinals.set(rawValue, ordinal);
+  }
+  return `[REDACTED:generic#${ordinal}]`;
+}
 function redactSecrets(text, knownSecrets = [], options) {
   const lineOffsets = computeLineOffsets(text);
   const candidates = [];
@@ -139111,6 +139197,8 @@ function redactSecrets(text, knownSecrets = [], options) {
     const fullMatch = genMatch[0];
     const quote = genMatch[1] ?? "";
     const val = genMatch[2] ?? "";
+    if (isNonSecretGenericValue(val, quote))
+      continue;
     const target = `${quote}${val}${quote}`;
     const quoteStartInMatch = fullMatch.lastIndexOf(target);
     const valStart = quoteStartInMatch !== -1 ? genMatch.index + quoteStartInMatch + quote.length : genMatch.index + fullMatch.indexOf(val);
@@ -139147,13 +139235,16 @@ function redactSecrets(text, knownSecrets = [], options) {
   let lastIndex = 0;
   const found = [];
   for (const match3 of accepted) {
+    const rawValue = text.slice(match3.start, match3.end);
+    const replacement = match3.kind === "generic" ? genericReplacementFor(rawValue, options?.genericOrdinals) : match3.replacement;
     redactedText += text.slice(lastIndex, match3.start);
-    redactedText += match3.replacement;
+    redactedText += replacement;
     if (options?.keepLineBreaks) {
-      redactedText += "\n".repeat((text.slice(match3.start, match3.end).match(/\n/g) ?? []).length);
+      redactedText += "\n".repeat((rawValue.match(/\n/g) ?? []).length);
     }
     lastIndex = match3.end;
     found.push({ kind: match3.kind, line: match3.line });
+    options?.onRedaction?.({ kind: match3.kind, line: match3.line, rawValue, replacement });
   }
   redactedText += text.slice(lastIndex);
   return {
@@ -143102,7 +143193,7 @@ function prepareOne(file2, forPaths, maxFileTokens, opts) {
     return void 0;
   if (!isContextPathAllowed(file2.path, { exclude: opts.exclude, isSensitivePath }))
     return void 0;
-  const redacted = redactSecrets(file2.content, opts.knownSecrets).text;
+  const redacted = redactSecrets(file2.content, opts.knownSecrets, opts.genericOrdinals ? { genericOrdinals: opts.genericOrdinals } : void 0).text;
   const source = file2.kind === "pr-change" ? { source: "pull-request" } : {};
   const shown2 = cutAtLineBreak({ path: file2.path, content: redacted, reason: file2.reason, ...source }, maxFileTokens);
   const tokens = estimateTokens(renderContextFile(shown2)) + BLOCK_OVERHEAD_TOKENS;
@@ -144145,7 +144236,7 @@ function placeRejectedFindings(rejected, patchIndex, minSeverity) {
     kind: inline.has(rejection.finding) ? "inline" : "summaryOnly"
   }));
 }
-function makeRedactionFinding(path12, line, kind, idIndex) {
+function makeRedactionFinding(path12, line, kind, idIndex, evidence = `[REDACTED:${kind}]`) {
   return {
     id: `sec${idIndex}`,
     path: path12,
@@ -144155,7 +144246,7 @@ function makeRedactionFinding(path12, line, kind, idIndex) {
     body: `A secret of kind "${kind}" was detected in this added line and redacted before review.`,
     severity: "high",
     category: "security",
-    evidence: `[REDACTED:${kind}]`,
+    evidence,
     confidence: 1
   };
 }
@@ -144189,19 +144280,27 @@ function buildPatchLineToNewLineMap(patch) {
 function redactPatches(files, knownSecrets) {
   const redacted = [];
   const securityFindings = [];
+  const genericOrdinals = /* @__PURE__ */ new Map();
   for (const file2 of files) {
-    const result = redactSecrets(file2.patch, knownSecrets);
+    const details = [];
+    const result = redactSecrets(file2.patch, knownSecrets, {
+      genericOrdinals,
+      onRedaction: (detail) => details.push(detail)
+    });
     redacted.push({ path: file2.path, patch: result.text });
     const patchLineToNewLine = buildPatchLineToNewLineMap(file2.patch);
     const parsed = parsePatch(file2.patch);
-    for (const found of result.found) {
-      const newSideLine = patchLineToNewLine.get(found.line);
-      if (newSideLine !== void 0 && parsed.addedLines.has(newSideLine)) {
-        securityFindings.push(makeRedactionFinding(file2.path, newSideLine, found.kind, securityFindings.length + 1));
-      }
+    const testOrFixture = isTestOrFixturePath(file2.path);
+    for (const detail of details) {
+      const newSideLine = patchLineToNewLine.get(detail.line);
+      if (newSideLine === void 0 || !parsed.addedLines.has(newSideLine))
+        continue;
+      if (testOrFixture && isSyntheticSecretFixture(detail.kind, detail.rawValue))
+        continue;
+      securityFindings.push(makeRedactionFinding(file2.path, newSideLine, detail.kind, securityFindings.length + 1, detail.replacement));
     }
   }
-  return { files: redacted, securityFindings };
+  return { files: redacted, securityFindings, genericOrdinals };
 }
 function anchorIndexOf(reviewed, anchorFiles) {
   const index = /* @__PURE__ */ new Map();
@@ -145423,10 +145522,11 @@ async function runReview(input2) {
     instructions: redactSecrets(pi.instructions, knownSecrets).text
   }));
   const promptConfig = { ...config2, review: { ...reviewCfg, pathInstructions: redactedPathInstructions } };
-  const { files: redactedReviewableFiles, securityFindings } = redactPatches(reviewableFiles, knownSecrets);
+  const { files: redactedReviewableFiles, securityFindings, genericOrdinals } = redactPatches(reviewableFiles, knownSecrets);
   const context = new ContextPlan(input2.contextFiles ?? [], {
     exclude: reviewCfg.exclude,
     knownSecrets,
+    genericOrdinals,
     reviewedPaths: redactedReviewableFiles.map((f3) => f3.path),
     contextTokens: reviewCfg.contextTokens ?? DEFAULT_CONTEXT_TOKENS,
     batchTokens: limits2.batchTokens,
