@@ -117,6 +117,7 @@ describe('processReviewJob — reviewer panel orchestration', () => {
     expect(h.created).toHaveLength(1);
     expect(h.created[0]?.body).toContain('monthly budget reached');
     expect(h.created[0]?.body).not.toContain('bot=');
+    expect(h.events('job.skipped')[0]?.runs).toEqual(runs.map((r) => ({ runId: r.id, botSlot: r.botSlot })));
   });
 
   it('an active run of one slot skips only that slot', async () => {
@@ -168,10 +169,12 @@ describe('processReviewJob — reviewer panel orchestration', () => {
     h.client.createIssueComment = async () => ({ id: 1 });
     const result = await processReviewJob(h.job, h.deps);
     expect(result.status).toBe('skipped');
-    expect((await h.runs()).map((r) => [r.botSlot, r.status, r.detail])).toEqual([
+    const pausedRuns = await h.runs();
+    expect(pausedRuns.map((r) => [r.botSlot, r.status, r.detail])).toEqual([
       [1, 'skipped', 'automatic reviews are paused on this PR'],
       [2, 'skipped', 'automatic reviews are paused on this PR'],
     ]);
+    expect(h.events('job.skipped')[0]?.runs).toEqual(pausedRuns.map((r) => ({ runId: r.id, botSlot: r.botSlot })));
   });
 });
 

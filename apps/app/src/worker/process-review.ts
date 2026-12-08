@@ -1,4 +1,4 @@
-import { reviewCorrelation } from '../core/review-correlation.js';
+import { reviewCorrelation, skippedRunFields } from '../core/review-correlation.js';
 import { processBudgetAdmission } from './budget-admission.js';
 import {
   listPullRequestFiles,
@@ -174,7 +174,7 @@ export async function processReviewJob(
       br.stopHeartbeat();
       await deps.store.finishReviewRun(workspaceId, br.run.id, { status: 'skipped', costUsd: null, detail: DUPLICATE });
     }
-    logSkip(DUPLICATE, `Skipping job ${job.deliveryId}: the publisher's run for this head is active elsewhere (consensus)`);
+    logSkip(DUPLICATE, `Skipping job ${job.deliveryId}: the publisher's run for this head is active elsewhere (consensus)`, skippedRunFields(runs, lead));
     return duplicate;
   }
 
@@ -250,7 +250,7 @@ async function sharedSteps(
   // Pause stops automatic reviews only: an explicit `@mergepilot review` still runs.
   if (!job.force && (await pausedWithNotice(client, pauseParams))) {
     await closeRuns(base, runs, PAUSED_DETAIL);
-    logSkip('paused', `Skipping job ${job.deliveryId}: ${PAUSED_DETAIL}`, { runId: lead.run.id, botSlot: lead.bot.slot });
+    logSkip('paused', `Skipping job ${job.deliveryId}: ${PAUSED_DETAIL}`, skippedRunFields(runs, lead));
     return { result: { status: 'skipped', detail: PAUSED_DETAIL } };
   }
   const prRecord = pr as unknown as { title?: string; body?: string | null; additions?: number; deletions?: number };
@@ -366,7 +366,7 @@ async function sharedSteps(
         });
         br.stopHeartbeat();
       }
-      logSkip(BUDGET_REACHED, `Monthly budget reached for workspace ${workspaceId}; skipping`, { runId: lead.run.id, botSlot: lead.bot.slot, workspaceId });
+      logSkip(BUDGET_REACHED, `Monthly budget reached for workspace ${workspaceId}; skipping`, { ...skippedRunFields(runs, lead), workspaceId });
       return { result: { status: 'skipped', detail: BUDGET_REACHED } };
     }
   }

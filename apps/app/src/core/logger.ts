@@ -82,6 +82,7 @@ const ID_FIELDS = new Set([
   'targetId',
 ]);
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const GIT_HEAD_SHA = /^[a-f0-9]{40}$/i;
 
 /**
  * An id field keeps its value only when the generic entropy rule is the sole reason it would be
@@ -103,7 +104,7 @@ function sanitizeValue(val: unknown, secrets: Secret[], depth: number): unknown 
       // Our own identifiers (UUIDs, cuid-like ids, delivery ids) look random to the entropy
       // pattern; they are not secrets and are what an operator searches the logs by.
       copy[key] =
-        ID_FIELDS.has(key) && typeof item === 'string' && SAFE_ID.test(item)
+        typeof item === 'string' && ((ID_FIELDS.has(key) && SAFE_ID.test(item)) || (key === 'headSha' && GIT_HEAD_SHA.test(item)))
           ? keepIdUnlessSecret(item, secrets)
           : sanitizeValue(item, secrets, depth + 1);
     }

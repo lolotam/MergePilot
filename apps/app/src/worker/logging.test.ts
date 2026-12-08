@@ -302,4 +302,17 @@ describe('Worker structured logging', () => {
     expect(warnLines[0]?.runId).toBe('run-fail-hb');
     expect(warnLines[0]?.workspaceId).toBe(workspaceId);
   });
+
+  it('preserves realistic 40-char headSha values while still redacting headSha matching a known secret', () => {
+    const realisticSha = 'd36008fa7be673a267ec2a6ea90ffd57813635b2';
+    const knownSha = 'f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e';
+    const { stream, lines } = createCapture();
+    const logger = createLogger({ service: 'worker', stream, knownSecrets: [new Secret(knownSha)] });
+
+    logger.info({ event: 'job.start', headSha: realisticSha }, 'realistic sha');
+    logger.info({ event: 'job.start', headSha: knownSha }, 'known sha');
+
+    expect(lines[0]?.headSha).toBe(realisticSha);
+    expect(lines[1]?.headSha).toBe('[REDACTED:known]');
+  });
 });
