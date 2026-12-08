@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 /**
  * The site the scan panels work on.
@@ -15,8 +15,19 @@ export interface WebScanSelection {
 
 const WebScanSelectionContext = createContext<WebScanSelection | null>(null);
 
-export function WebScanSelectionProvider({ children }: { children: ReactNode }) {
-  const [siteId, setSiteId] = useState<string | undefined>(undefined);
+export function WebScanSelectionProvider({
+  children,
+  initialSiteId,
+}: {
+  children: ReactNode;
+  initialSiteId?: string | undefined;
+}) {
+  const [siteId, setSiteId] = useState<string | undefined>(initialSiteId);
+  useEffect(() => {
+    if (initialSiteId !== undefined) {
+      setSiteId(initialSiteId);
+    }
+  }, [initialSiteId]);
   const value = useMemo(() => ({ siteId, setSiteId }), [siteId]);
   return (
     <WebScanSelectionContext.Provider value={value}>{children}</WebScanSelectionContext.Provider>

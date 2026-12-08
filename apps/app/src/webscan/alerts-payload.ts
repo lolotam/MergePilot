@@ -95,6 +95,16 @@ function countLines(counts: AlertSeverityCounts): string[] {
 }
 
 /**
+ * The aggregate title of an opened alert issue.
+ *
+ * Carries aggregate count only: never a hostname, URL, evidence, or key.
+ */
+export function renderIssueTitle(action: AlertOpenIssueAction): string {
+  const total = Object.values(action.severityCounts).reduce((sum, count) => sum + count, 0);
+  return `Website security scan: ${total} finding${total === 1 ? '' : 's'} require attention`;
+}
+
+/**
  * The body of the issue of an episode.
  *
  * It carries the aggregate counts by severity, the dashboard link of the site

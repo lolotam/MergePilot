@@ -134,4 +134,24 @@ describe('the scan worker', () => {
     });
     expect(h.runScan).not.toHaveBeenCalled();
   });
+
+  it('triggers completed alert delivery safely without failing the committed scan', async () => {
+    const h = harness();
+    h.deps.store.getSite = vi.fn(async () => ({
+      ...(await (harness().deps.store.getSite('site-1') as Promise<NonNullable<Awaited<ReturnType<typeof h.deps.store.getSite>>>>)),
+      alertEpisodes: [],
+      repository: null,
+    }));
+    h.deps.store.listExceptions = vi.fn(async () => []);
+    h.deps.store.listAlerts = vi.fn(async () => []);
+    h.deps.workerStore.appendAuditSummary = vi.fn(async () => {});
+    h.deps.alertDelivery = {
+      api: {} as never,
+      verifier: { revalidateBinding: vi.fn(async () => ({ ok: true })) } as never,
+      dashboardBaseUrl: 'https://mergepilot.example.com',
+    };
+
+    await expect(processScanJob('scan-1', h.deps)).resolves.toBe('completed');
+    expect(h.deps.store.listExceptions).toHaveBeenCalledWith('site-1');
+  });
 });

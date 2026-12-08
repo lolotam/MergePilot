@@ -1,6 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import userEvent from '@testing-library/user-event';
+import { ToastProvider } from '../components/Toast.js';
+import { I18nProvider } from '../i18n/context.js';
 import { adminApi } from '../api/admin.js';
 import { ApiClientError } from '../api/client.js';
 import * as hooks from '../api/hooks.js';
@@ -37,6 +41,8 @@ function mockMe(isPlatformAdmin: boolean, isLoading = false) {
 }
 
 describe('AdminPage', () => {
+  const originalFetch = global.fetch;
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(adminApi.getOverview).mockResolvedValue(overviewFixture);
@@ -45,6 +51,10 @@ describe('AdminPage', () => {
     vi.mocked(adminApi.getRuns).mockResolvedValue(runsFixture);
     vi.mocked(adminApi.deleteUser).mockResolvedValue(undefined);
     vi.mocked(adminApi.getMaintenance).mockResolvedValue({ retention: { lastRun: null } });
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
   });
 
   it('redirects non-admins to / without calling the admin API', async () => {
@@ -249,5 +259,51 @@ describe('AdminPage', () => {
 
     await user.click(within(alert).getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('opens the Website Scan tab and Scans section when visiting an alert deep-link route', async () => {
+    mockMe(true);
+    global.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => ({ sites: [], total: 0, limit: 100, offset: 0, scans: [] }),
+    })) as unknown as typeof fetch;
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <I18nProvider initialLanguage="en">
+          <ToastProvider>
+            <MemoryRouter initialEntries={['/admin/web-scan/sites/11111111-1111-4111-8111-111111111111']}>
+              <Routes>
+                <Route path="/" element={<p>home page</p>} />
+                <Route path="/admin/web-scan/sites/:siteId" element={<AdminPage />} />
+              </Routes>
+            </MemoryRouter>
+          </ToastProvider>
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByRole('tab', { name: 'Website Scan' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tab', { name: 'Scans' }).getAttribute('aria-selected')).toBe('true');
+
+    mockMe(false);
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <I18nProvider initialLanguage="en">
+          <ToastProvider>
+            <MemoryRouter initialEntries={['/admin/web-scan/sites/11111111-1111-4111-8111-111111111111']}>
+              <Routes>
+                <Route path="/" element={<p>home page</p>} />
+                <Route path="/admin/web-scan/sites/:siteId" element={<AdminPage />} />
+              </Routes>
+            </MemoryRouter>
+          </ToastProvider>
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText('home page')).toBeTruthy();
   });
 });

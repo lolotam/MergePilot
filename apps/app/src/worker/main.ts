@@ -19,6 +19,8 @@ import { processReviewCommandJob } from './process-review-command.js';
 import { processReviewJob } from './process-review.js';
 import { ProviderCooldownTracker } from './provider-cooldown.js';
 import { startMaintenanceScheduler, type MaintenanceScheduler } from './retention-schedule.js';
+import { getUserGitHubAccount } from '../api/helpers.js';
+import { createWorkerAlertDelivery } from '../webscan/alert-delivery.js';
 import { startWebScanRuntime, type WebScanRuntime } from '../webscan/runtime.js';
 import { RedisWebScanEventBus } from '../webscan/events.js';
 import type { GitHubAppClientFactory, ProcessReviewDeps } from './types.js';
@@ -260,6 +262,20 @@ export async function createWorker(options?: WorkerOptions): Promise<WorkerInsta
           );
         },
       });
+      const alertDelivery = createWorkerAlertDelivery({
+        baseUrl: config.baseUrl,
+        appId: config.github.appId,
+        privateKey: config.github.privateKey,
+        readUserToken: async (userId) => {
+          const account = await getUserGitHubAccount(services.auth, userId);
+          return account.linked ? account.accessToken : null;
+        },
+        onInvalidKey: () =>
+          workerLog.warn(
+            { event: 'webscan.github' },
+            'The GitHub App private key cannot sign (an RSA PEM is required): web scan alerts disabled',
+          ),
+      });
       webScan = await startWebScanRuntime({
         db: services.db,
         pool: scannerPool,
@@ -267,6 +283,7 @@ export async function createWorker(options?: WorkerOptions): Promise<WorkerInsta
         platformAdmins: config.platformAdmins ?? [],
         connection,
         events: webScanEvents,
+        ...(alertDelivery === undefined ? {} : { alertDelivery }),
         logger: {
           info: (message, details) => workerLog.info({ event: 'webscan', ...details }, message),
           warn: (message, details) => workerLog.warn({ event: 'webscan', ...details }, message),

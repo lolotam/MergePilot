@@ -1,5 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
+  WebScanApprovedInstallationRequest,
   WebScanCreateExceptionRequest,
   WebScanCreateSiteRequest,
   WebScanEnqueueManualRequest,
@@ -165,6 +166,32 @@ export function useWebScanUpdateSettingsMutation() {
     mutationFn: (patch: WebScanSettingsPatchRequest) => webScanApi.updateSettings(patch),
     onSuccess: (saved) => {
       queryClient.setQueryData(['webscan', 'settings'], saved);
+    },
+  });
+}
+
+export function useWebScanApproveInstallationMutation() {
+  const queryClient = useQueryClient();
+  const { showToast } = useToast();
+  const { t } = useI18n();
+  return useMutation({
+    mutationFn: (body: WebScanApprovedInstallationRequest) => webScanApi.approveInstallation(body),
+    onSuccess: () => {
+      showToast(t('webscanInstallationApproved'), 'success');
+      void queryClient.invalidateQueries({ queryKey: ['webscan', 'settings'] });
+    },
+  });
+}
+
+export function useWebScanRevokeInstallationMutation() {
+  const queryClient = useQueryClient();
+  const { showToast } = useToast();
+  const { t } = useI18n();
+  return useMutation({
+    mutationFn: (installationId: number) => webScanApi.revokeInstallation(installationId),
+    onSuccess: () => {
+      showToast(t('webscanInstallationRevoked'), 'success');
+      void queryClient.invalidateQueries({ queryKey: ['webscan', 'settings'] });
     },
   });
 }

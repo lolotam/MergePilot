@@ -33,7 +33,11 @@ import { EmptyState, ErrorState, LoadingState, PermissionLostState } from './sta
  * The confirmation and the key belong to one site: another site is another
  * target, so they are dropped when the site changes.
  */
-export function ScanPanel() {
+export function ScanPanel({
+  autoOpenLatestScan = false,
+}: {
+  autoOpenLatestScan?: boolean | undefined;
+} = {}) {
   const { t } = useI18n();
   const { showToast } = useToast();
   const { siteId, setSiteId } = useWebScanSelection();
@@ -46,6 +50,7 @@ export function ScanPanel() {
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const intentKey = useRef<string | null>(null);
+  const autoOpenedSiteRef = useRef<string | undefined>(undefined);
   const enqueue = useWebScanEnqueueMutation();
   const stop = useWebScanStopMutation();
   const history = useWebScanScansQuery(siteId, offset);
@@ -75,6 +80,18 @@ export function ScanPanel() {
   useEffect(() => {
     resetTarget();
   }, [siteId]);
+
+  useEffect(() => {
+    if (!autoOpenLatestScan || siteId === undefined || scanId !== undefined) return;
+    if (autoOpenedSiteRef.current === siteId) return;
+    const list = history.data?.scans;
+    if (!list || list.length === 0) return;
+    const preferred = list.find((item) => item.status === 'completed') ?? list[0];
+    if (preferred && preferred.siteId === siteId) {
+      autoOpenedSiteRef.current = siteId;
+      setScanId(preferred.id);
+    }
+  }, [autoOpenLatestScan, siteId, scanId, history.data]);
 
   // A 404 of the area means the session lost its platform-admin rights.
   const lost = [sites.error, history.error, scan.error, exceptions.error].some((error) =>

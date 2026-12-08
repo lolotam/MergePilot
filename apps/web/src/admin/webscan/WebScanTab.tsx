@@ -1,4 +1,5 @@
-import { useId, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useState, type KeyboardEvent } from 'react';
+import { useParams } from 'react-router';
 import { useI18n } from '../../i18n/context.js';
 import { AuditPanel } from './AuditPanel.js';
 import { ExceptionsPanel } from './ExceptionsPanel.js';
@@ -25,10 +26,24 @@ const SECTIONS = [
 
 type SectionId = (typeof SECTIONS)[number]['id'];
 
-export function WebScanTab() {
+export function WebScanTab({
+  currentUserId,
+  initialSiteId,
+}: {
+  currentUserId?: string | undefined;
+  initialSiteId?: string | undefined;
+} = {}) {
   const { t, dir } = useI18n();
   const baseId = useId();
-  const [active, setActive] = useState<SectionId>('settings');
+  const { siteId: paramSiteId } = useParams();
+  const targetSiteId = initialSiteId ?? paramSiteId;
+  const [active, setActive] = useState<SectionId>(targetSiteId !== undefined ? 'scans' : 'settings');
+
+  useEffect(() => {
+    if (targetSiteId !== undefined) {
+      setActive('scans');
+    }
+  }, [targetSiteId]);
 
   const activeIndex = SECTIONS.findIndex((section) => section.id === active);
   const ActivePanel = SECTIONS[activeIndex]?.Panel ?? SettingsPanel;
@@ -84,8 +99,14 @@ export function WebScanTab() {
         aria-labelledby={`${baseId}-section-${active}`}
         className="min-w-0"
       >
-        <WebScanSelectionProvider>
-          <ActivePanel />
+        <WebScanSelectionProvider initialSiteId={targetSiteId}>
+          {active === 'settings' ? (
+            <SettingsPanel currentUserId={currentUserId} />
+          ) : active === 'scans' ? (
+            <ScanPanel autoOpenLatestScan={targetSiteId !== undefined} />
+          ) : (
+            <ActivePanel />
+          )}
         </WebScanSelectionProvider>
       </div>
     </div>

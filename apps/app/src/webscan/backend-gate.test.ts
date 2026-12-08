@@ -28,6 +28,9 @@ const PACKAGE_SRC = fileURLToPath(new URL('../../../../packages/webscan/src/', i
 
 /** The migration that ships the scanner storage. */
 const MIGRATION_FILE = fileURLToPath(new URL('../../migrations/0019_web_scan.sql', import.meta.url));
+const MIGRATION_0022_FILE = fileURLToPath(
+  new URL('../../migrations/0022_web_scan_open_by_default.sql', import.meta.url),
+);
 
 /** The settings the migration seeds. */
 const SETTINGS_ROW_ID = '0f1e2d3c-4b5a-4978-8796-a5b4c3d2e1f0';
@@ -247,10 +250,14 @@ describe('the schedule arithmetic of the scanner (ADR-0052 sections 5 and 7)', (
 
 describe('the shipped defaults of the scanner (ADR-0052 sections 5 and 6)', () => {
   const sql = readFileSync(MIGRATION_FILE, 'utf8').replace(/\s+/g, ' ');
+  const sql22 = readFileSync(MIGRATION_0022_FILE, 'utf8').replace(/\s+/g, ' ');
 
-  it('starts the installation paused, with the notifications off', () => {
+  it('starts the installation paused in 0019, and opens the scanner and alerts by default in 0022', () => {
     expect(sql).toMatch(/paused boolean NOT NULL DEFAULT true/i);
     expect(sql).toMatch(/alerts_enabled boolean NOT NULL DEFAULT false/i);
+    expect(sql22).toMatch(/ALTER COLUMN paused SET DEFAULT false/i);
+    expect(sql22).toMatch(/ALTER COLUMN alerts_enabled SET DEFAULT true/i);
+    expect(sql22).toMatch(/SET paused = false,\s*alerts_enabled = true/i);
   });
 
   it('ships the default schedule switched off', () => {

@@ -1,6 +1,7 @@
 import type {
   WebScanParameterRule,
   WebScanPathRule,
+  WebScanRepositoryRequest,
   WebScanScope,
   WebScanScopeInput,
 } from '@mergepilot/app/contract';
@@ -96,4 +97,21 @@ export function scopePathsValid(draft: ScopeDraft): boolean {
     ...draft.extraFilePaths.map((row) => row.path),
   ];
   return paths.every((path) => path.trim() === '' || path.trim().startsWith('/'));
+}
+
+const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
+const REPO_NAME_RE = /^[A-Za-z0-9._-]+$/;
+
+/** Validates and normalizes the optional GitHub repository owner and name pair. */
+export function parseRepositoryInput(
+  rawOwner: string,
+  rawName: string,
+): { ok: true; value: WebScanRepositoryRequest | null } | { ok: false } {
+  const owner = rawOwner.trim();
+  const name = rawName.trim();
+  if (owner === '' && name === '') return { ok: true, value: null };
+  if (owner === '' || name === '') return { ok: false };
+  if (owner.length > 39 || !OWNER_RE.test(owner)) return { ok: false };
+  if (name.length > 100 || !REPO_NAME_RE.test(name)) return { ok: false };
+  return { ok: true, value: { owner, name } };
 }

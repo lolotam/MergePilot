@@ -151,6 +151,12 @@ describe('the web-scan scan routes (Task 8B)', () => {
 
   it('answers a paused scanner with 409 and queues nothing', async () => {
     const siteId = await createSite();
+    await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/web-scan/settings',
+      headers: { cookie: h.adminCookie, 'content-type': 'application/json' },
+      payload: { paused: true },
+    });
     const res = await enqueue(siteId, manualBody('paused-key-0001'));
     expect(res.statusCode).toBe(409);
     expect(res.json().error.code).toBe('paused');

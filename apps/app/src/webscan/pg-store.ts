@@ -5,7 +5,12 @@ import { webScanSites } from '../db/schema.js';
 import { WEBSCAN_IDENTITY_PURPOSE, type ScopedSecretVault } from '../vault/scoped-secrets.js';
 import type { ScannerEnvelopeStore, ScannerIdentityEnvelope } from '../vault/rotate.js';
 import { countAudit, listAudit, listAuditPage, readAuditEntry } from './pg-audit.js';
-import { listAlerts, setSiteAlertEpisodes, upsertAlert } from './pg-alerts.js';
+import {
+  listAlerts,
+  reserveAlertEvaluation,
+  setSiteAlertEpisodes,
+  upsertAlert,
+} from './pg-alerts.js';
 import {
   createException,
   listExceptions,
@@ -41,6 +46,7 @@ import type {
   EnqueueScheduledWebScanInput,
   EnqueueWebScanResult,
   RecordWebScanOutcomeInput,
+  ReserveWebScanAlertEvaluationInput,
   StopWebScanResult,
   UpdateWebScanSiteInput,
   UpsertWebScanAlertInput,
@@ -218,6 +224,13 @@ export class PgWebScanStore implements WebScanStore, ScannerEnvelopeStore {
 
   async upsertAlert(input: UpsertWebScanAlertInput): Promise<WebScanAlert> {
     return upsertAlert(this.db, input);
+  }
+
+  async reserveAlertEvaluation(
+    actor: string,
+    input: ReserveWebScanAlertEvaluationInput,
+  ): Promise<WebScanAlert[]> {
+    return reserveAlertEvaluation(this.db, actor, input);
   }
 
   async setSiteAlertEpisodes(

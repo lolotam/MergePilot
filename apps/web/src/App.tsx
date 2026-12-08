@@ -67,6 +67,22 @@ export function App() {
                     </Suspense>
                   }
                 />
+                <Route
+                  path="/admin/web-scan"
+                  element={
+                    <Suspense fallback={<PageFallback />}>
+                      <AdminPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/admin/web-scan/sites/:siteId"
+                  element={
+                    <Suspense fallback={<PageFallback />}>
+                      <AdminPage />
+                    </Suspense>
+                  }
+                />
               </Route>
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

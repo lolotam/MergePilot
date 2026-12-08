@@ -16,6 +16,7 @@ describe('queuing a scan', () => {
   it('refuses to queue while the scanner is paused', async () => {
     const { db, store } = await fixture();
     try {
+      await store.updateSettings('admin-1', { paused: true });
       const site = await registeredSite(store);
       await expect(
         store.enqueueManualScan('admin-1', { siteId: site.id, idempotencyKey: 'key-1' }),

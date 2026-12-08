@@ -70,15 +70,16 @@ if (!hasIntegrationEnv) {
       try {
         const store = storeOf(context);
 
-        // The shipped defaults of a fresh installation.
+        // The shipped defaults of a fresh installation (open by default, zero sites/schedules).
         const settings = await store.getSettings();
-        expect(settings.paused).toBe(true);
-        expect(settings.alertsEnabled).toBe(false);
+        expect(settings.paused).toBe(false);
+        expect(settings.alertsEnabled).toBe(true);
         expect(settings.defaultSchedule.enabled).toBe(false);
         expect(settings.approvedInstallations).toEqual([]);
         expect(await store.listSites()).toEqual([]);
 
-        // The kill switch refuses both request kinds.
+        // Enabling the kill switch refuses both request kinds.
+        await store.updateSettings('admin-1', { paused: true });
         await expect(
           store.enqueueManualScan('admin-1', {
             siteId: randomUUID(),

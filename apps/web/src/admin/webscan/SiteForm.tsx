@@ -1,5 +1,10 @@
 import { useId, useState, type FormEvent } from 'react';
-import type { WebScanSchedule, WebScanScopeInput, WebScanSiteDto } from '@mergepilot/app/contract';
+import type {
+  WebScanRepositoryRequest,
+  WebScanSchedule,
+  WebScanScopeInput,
+  WebScanSiteDto,
+} from '@mergepilot/app/contract';
 import { useI18n } from '../../i18n/context.js';
 import { FieldLabel, SourceBadge, inputClass } from './components.js';
 import { ScheduleFields } from './ScheduleFields.js';
@@ -7,6 +12,7 @@ import { FilePathsField, ParameterRulesField, PathRulesField } from './ScopeFiel
 import { toSchedule, toScheduleDraft, sameSchedule, type ScheduleDraft } from './settings-draft.js';
 import {
   emptyScopeDraft,
+  parseRepositoryInput,
   scopePathsValid,
   sameScope,
   toScopeDraft,
@@ -22,6 +28,8 @@ export interface SiteFormPayload {
   scope: WebScanScopeInput | undefined;
   /** The schedule, when it changed. `null` means a new site without a schedule. */
   schedule: WebScanSchedule | null | undefined;
+  /** The private repository binding (`null` unlinks; `undefined` leaves unchanged). */
+  repository?: WebScanRepositoryRequest | null | undefined;
   /** The fresh authorization of the change. */
   authorize: boolean;
 }
@@ -85,6 +93,8 @@ export function SiteForm({
 
   const [hostname, setHostname] = useState(site?.hostname ?? '');
   const [baseUrl, setBaseUrl] = useState(site?.baseUrl ?? '');
+  const [repoOwner, setRepoOwner] = useState(site?.repository?.owner ?? '');
+  const [repoName, setRepoName] = useState(site?.repository?.name ?? '');
   const [scope, setScope] = useState<ScopeDraft>(() =>
     site ? toScopeDraft(site.scope) : emptyScopeDraft(),
   );
@@ -107,7 +117,13 @@ export function SiteForm({
         };
   });
   const [authorized, setAuthorized] = useState(false);
-  const [errors, setErrors] = useState<{ hostname?: string; baseUrl?: string; path?: string; authorization?: string }>({});
+  const [errors, setErrors] = useState<{
+    hostname?: string;
+    baseUrl?: string;
+    repository?: string;
+    path?: string;
+    authorization?: string;
+  }>({});
 
   const scopePayload = (): WebScanScopeInput | undefined => {
     const next = toScopeInput(scope);
@@ -146,6 +162,18 @@ export function SiteForm({
 
   const needsAuthorization = mode === 'create' || scopePayload() !== undefined || schedulePayload() !== undefined;
 
+  const repositoryPayload = (
+    parsedRepo: WebScanRepositoryRequest | null,
+  ): WebScanRepositoryRequest | null | undefined => {
+    if (mode === 'create' || !site) return parsedRepo ?? undefined;
+    const prev = site.repository;
+    if (parsedRepo === null) return prev === null ? undefined : null;
+    if (prev !== null && prev.owner === parsedRepo.owner && prev.name === parsedRepo.name) {
+      return undefined;
+    }
+    return parsedRepo;
+  };
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const nextErrors: typeof errors = {};
@@ -155,16 +183,20 @@ export function SiteForm({
       if (baseUrl.trim() === '') nextErrors.baseUrl = t('webscanRequiredField');
       else if (!baseUrlValid(baseUrl.trim())) nextErrors.baseUrl = t('webscanInvalidBaseUrl');
     }
+    const repoCheck = parseRepositoryInput(repoOwner, repoName);
+    if (!repoCheck.ok) nextErrors.repository = t('webscanInvalidRepository');
     if (!scopePathsValid(scope)) nextErrors.path = t('webscanInvalidPath');
     if (needsAuthorization && !authorized) nextErrors.authorization = t('webscanAuthorizationRequired');
     setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) return;
+    if (Object.keys(nextErrors).length > 0 || !repoCheck.ok) return;
 
+    const repository = repositoryPayload(repoCheck.value);
     onSubmit({
       hostname: hostname.trim(),
       baseUrl: baseUrl.trim(),
       scope: scopePayload(),
       schedule: schedulePayload(),
+      ...(repository !== undefined ? { repository } : {}),
       authorize: needsAuthorization,
     });
   };
@@ -228,6 +260,8 @@ export function SiteForm({
           htmlFor={repositoryOwnerId}
           hint={t('webscanRepositoryHint')}
           hintId={`${repositoryOwnerId}-hint`}
+          error={errors.repository}
+          errorId={`${repositoryOwnerId}-error`}
         >
           {t('webscanRepositoryLabel')}
         </FieldLabel>
@@ -236,17 +270,17 @@ export function SiteForm({
             id={repositoryOwnerId}
             type="text"
             dir="ltr"
-            value={site?.repository?.owner ?? ''}
-            readOnly
-            aria-describedby={`${repositoryOwnerId}-hint`}
+            value={repoOwner}
+            onChange={(e) => setRepoOwner(e.target.value)}
+            aria-describedby={`${repositoryOwnerId}-hint ${repositoryOwnerId}-error`}
             className={`${inputClass} w-40`}
           />
           <input
             id={repositoryNameId}
             type="text"
             dir="ltr"
-            value={site?.repository?.name ?? ''}
-            readOnly
+            value={repoName}
+            onChange={(e) => setRepoName(e.target.value)}
             aria-label={t('webscanColRepository')}
             className={`${inputClass} w-40`}
           />

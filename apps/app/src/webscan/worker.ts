@@ -12,6 +12,7 @@ import {
   type SiteIdentity,
 } from '@mergepilot/webscan';
 import { createScanAbortController, type WebScanAbortController } from './abort.js';
+import { notifyCompletedScanAlerts, type WebScanAlertDeliveryDeps } from './alert-delivery.js';
 import type { WebScanEventPublisher } from './events.js';
 import type { GuardedScanFetch } from './guarded-fetch.js';
 import { acquireScanLease, type ScanLease } from './lease.js';
@@ -99,6 +100,8 @@ export interface WebScanWorkerDeps {
     | undefined;
   /** The factory of the guarded transport. */
   createFetch?: WebScanFetchFactory | undefined;
+  /** Optional durable GitHub alert delivery boundary (ADR-0052 section 8). */
+  alertDelivery?: WebScanAlertDeliveryDeps | undefined;
   /** How often the heartbeat is written, in milliseconds. */
   heartbeatMs?: number | undefined;
 }
@@ -441,6 +444,21 @@ async function runClaimedScan(
     pages: observation.pages,
     elapsedMs: observation.durationMs,
   });
+
+  if (write === 'recorded' && observation.status === 'completed') {
+    await notifyCompletedScanAlerts({
+      siteId: site.id,
+      scanId: scan.id,
+      trigger: scan.trigger,
+      actor: `worker:${attemptId}`,
+      store: deps.store,
+      workerStore: deps.workerStore,
+      platformAdmins: deps.platformAdmins,
+      now,
+      logger: deps.logger,
+      delivery: deps.alertDelivery,
+    });
+  }
 
   deps.logger?.info?.('The web scan ended', {
     scanId: scan.id,

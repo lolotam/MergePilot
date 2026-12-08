@@ -30,7 +30,7 @@ const BIWEEKLY_SETTINGS: WebScanSettingsDto = {
 };
 
 describe('the global policy of the website scan', () => {
-  it('shows the effective values, the defaults and the read-only approved installations', async () => {
+  it('shows the effective values, the defaults and the approved installations controls', async () => {
     installFetch(() => jsonResponse(settingsFixture));
     renderWithProviders(<SettingsPanel />);
 
@@ -48,7 +48,7 @@ describe('the global policy of the website scan', () => {
     );
 
     expect(screen.getByText('u-admin')).toBeTruthy();
-    expect(screen.getByText('Read-only')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Approve installation' })).toBeTruthy();
   });
 
   it('saves only the fields that changed', async () => {

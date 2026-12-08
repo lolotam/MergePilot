@@ -1,5 +1,13 @@
 import type { GitHubTargetApi } from '@mergepilot/github';
-export { GitHubTargetApiError, type GitHubTargetApiStatus, type GitHubTargetInstallation, type GitHubTargetRepository, type GitHubTargetApi } from '@mergepilot/github';
+export {
+  GitHubTargetApiError,
+  type GitHubTargetApiStatus,
+  type GitHubTargetComment,
+  type GitHubTargetInstallation,
+  type GitHubTargetIssue,
+  type GitHubTargetRepository,
+  type GitHubTargetApi,
+} from '@mergepilot/github';
 import type { WebScanApprovedInstallation, WebScanRepositoryBinding } from './types.js';
 import type { WebScanGitHubTargetReason } from './github-target-reasons.js';
 

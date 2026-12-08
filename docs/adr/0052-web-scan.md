@@ -237,7 +237,7 @@ Four pull requests, started after #188 and #189 are merged. The migration, ADR a
 3. **API and dashboard:** platform admin routes and the web pages, in Arabic and English.
 4. **GitHub issue alerts:** needs the owner to add `Issues: write` to the App.
 
-Everything ships switched off: no sites and no schedules. The owner runs the first real calibration manually with the same fresh ownership/permission confirmation as every manual scan. `demo.testfire.net` is only a candidate when the owner has explicit permission; otherwise use an owned site or local fixture, then calibrate on an authorized owned site.
+Since `0022_web_scan_open_by_default.sql`, the global scanner switch (`paused = false`) and alert switch (`alerts_enabled = true`) ship open by default while sites, schedules, and approved installations still start empty. The owner still explicitly adds and authorizes an owned site (and approves a private alert installation with `Issues: write` before repository alerts deliver). `demo.testfire.net` is only a candidate when the owner has explicit permission; otherwise use an owned site or local fixture, then calibrate on an authorized owned site.
 
 ## Consequences
 

@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '../admin-test-utils.js';
 import { WebScanTab } from './WebScanTab.js';
 import {
+  FakeEventSource,
   auditPageFixture,
   exceptionsPageFixture,
   installFetch,
@@ -15,9 +16,16 @@ import {
 } from './webscan-test-utils.js';
 
 const originalFetch = global.fetch;
+const originalEventSource = global.EventSource;
+
+beforeEach(() => {
+  FakeEventSource.instances = [];
+  global.EventSource = FakeEventSource as unknown as typeof EventSource;
+});
 
 afterEach(() => {
   global.fetch = originalFetch;
+  global.EventSource = originalEventSource;
 });
 
 function answerWithFixtures() {
@@ -116,5 +124,15 @@ describe('the website scan tab', () => {
     await user.click(screen.getByRole('tab', { name: 'Exceptions' }));
     const picker = (await screen.findByLabelText('Site')) as HTMLSelectElement;
     expect(picker.value).toBe('11111111-1111-4111-8111-111111111111');
+  });
+
+  it('deep-links to the Scans section with the target site selected and opens its latest scan', async () => {
+    answerWithFixtures();
+    renderWithProviders(<WebScanTab initialSiteId="11111111-1111-4111-8111-111111111111" />);
+
+    expect(screen.getByRole('tab', { name: 'Scans' }).getAttribute('aria-selected')).toBe('true');
+    const picker = (await screen.findByLabelText('Site')) as HTMLSelectElement;
+    expect(picker.value).toBe('11111111-1111-4111-8111-111111111111');
+    expect(await screen.findByText('strict-transport-security')).toBeTruthy();
   });
 });

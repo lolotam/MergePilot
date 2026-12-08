@@ -1,9 +1,13 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { AppDb } from '../db/pg-store.js';
+import type { AppTx } from '../db/workspace-lock.js';
 import { webScanAlerts, webScanSites } from '../db/schema.js';
 import { appendAudit, WEB_SCAN_ALERT_ACTOR } from './pg-audit.js';
 import { toWebScanAlert } from './pg-rows.js';
-import type { UpsertWebScanAlertInput } from './store.js';
+import type {
+  ReserveWebScanAlertEvaluationInput,
+  UpsertWebScanAlertInput,
+} from './store.js';
 import type { WebScanAlert, WebScanAlertEpisode } from './types.js';
 
 /**
@@ -21,6 +25,93 @@ export async function listAlerts(db: AppDb, siteId: string): Promise<WebScanAler
   return rows.map(toWebScanAlert);
 }
 
+/** Writes or refreshes one delivery record inside an active transaction. */
+async function upsertAlertTx(
+  tx: AppTx,
+  input: UpsertWebScanAlertInput,
+  now: Date,
+  options: { preserveTerminal?: boolean } = {},
+): Promise<WebScanAlert> {
+  if (options.preserveTerminal && input.allowReplacement !== true) {
+    const existingRows = await tx
+      .select()
+      .from(webScanAlerts)
+      .where(eq(webScanAlerts.deliveryMarker, input.deliveryMarker))
+      .limit(1);
+    const existing = existingRows[0];
+    if (
+      existing !== undefined &&
+      existing.repositoryId === input.repositoryId &&
+      (existing.deliveryState === 'sent' || existing.deliveryState === 'closed')
+    ) {
+      return toWebScanAlert(existing);
+    }
+  }
+
+  const rows = await tx
+    .insert(webScanAlerts)
+    .values({
+      siteId: input.siteId,
+      issueKey: input.issueKey,
+      episodeKey: input.episodeKey,
+      repositoryId: input.repositoryId,
+      installationId: input.installationId,
+      githubAccountId: input.githubAccountId,
+      issueNumber: input.issueNumber ?? null,
+      actionKind: input.actionKind ?? null,
+      payload: input.payload ?? null,
+      deliveryMarker: input.deliveryMarker,
+      deliveryState: input.deliveryState,
+      issueState: input.issueState,
+      occurrenceKeys: input.occurrenceKeys,
+      lastDeliveredAt: input.lastDeliveredAt ?? null,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: webScanAlerts.deliveryMarker,
+      set: {
+        repositoryId: input.repositoryId,
+        installationId: input.installationId,
+        githubAccountId: input.githubAccountId,
+        issueNumber:
+          input.issueNumber === undefined ? sql`${webScanAlerts.issueNumber}` : input.issueNumber,
+        actionKind:
+          input.actionKind === undefined ? sql`${webScanAlerts.actionKind}` : input.actionKind,
+        payload: input.payload === undefined ? sql`${webScanAlerts.payload}` : input.payload,
+        deliveryState: input.deliveryState,
+        issueState: input.issueState,
+        occurrenceKeys: input.occurrenceKeys,
+        lastDeliveredAt:
+          input.lastDeliveredAt === undefined
+            ? sql`${webScanAlerts.lastDeliveredAt}`
+            : input.lastDeliveredAt,
+        updatedAt: now,
+      },
+    })
+    .returning();
+
+  const row = rows[0];
+  if (row === undefined) {
+    throw new Error('The web scan alert was not written');
+  }
+
+  await appendAudit(tx, {
+    actor: WEB_SCAN_ALERT_ACTOR,
+    action: 'alert.upsert',
+    targetType: 'alert',
+    targetId: row.id,
+    after: {
+      siteId: row.siteId,
+      deliveryState: row.deliveryState,
+      issueState: row.issueState,
+      issueNumber: row.issueNumber,
+    },
+  });
+
+  return toWebScanAlert(row);
+}
+
 /**
  * Reserves or refreshes a delivery record.
  *
@@ -31,56 +122,79 @@ export async function listAlerts(db: AppDb, siteId: string): Promise<WebScanAler
  * without a record of how it got there.
  */
 export async function upsertAlert(db: AppDb, input: UpsertWebScanAlertInput): Promise<WebScanAlert> {
+  return db.transaction((tx) => upsertAlertTx(tx, input, new Date()));
+}
+
+/**
+ * Atomically reserves durable alert delivery rows BEFORE updating the site's bounded
+ * episode list in the same transaction under the site row lock.
+ */
+export async function reserveAlertEvaluation(
+  db: AppDb,
+  actor: string,
+  input: ReserveWebScanAlertEvaluationInput,
+): Promise<WebScanAlert[]> {
   return db.transaction(async (tx) => {
     const now = new Date();
     const rows = await tx
-      .insert(webScanAlerts)
-      .values({
-        siteId: input.siteId,
-        issueKey: input.issueKey,
-        episodeKey: input.episodeKey,
-        repositoryId: input.repositoryId,
-        installationId: input.installationId,
-        githubAccountId: input.githubAccountId,
-        issueNumber: input.issueNumber ?? null,
-        deliveryMarker: input.deliveryMarker,
-        deliveryState: input.deliveryState,
-        issueState: input.issueState,
-        occurrenceKeys: input.occurrenceKeys,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: webScanAlerts.deliveryMarker,
-        set: {
-          issueNumber: input.issueNumber ?? null,
-          deliveryState: input.deliveryState,
-          issueState: input.issueState,
-          occurrenceKeys: input.occurrenceKeys,
-          updatedAt: now,
-        },
-      })
-      .returning();
-
-    const row = rows[0];
-    if (row === undefined) {
-      throw new Error('The web scan alert was not written');
+      .select()
+      .from(webScanSites)
+      .where(eq(webScanSites.id, input.siteId))
+      .for('update');
+    const current = rows[0];
+    if (current === undefined) {
+      throw new Error('The web scan site was not found');
     }
 
+    const reserved: WebScanAlert[] = [];
+    for (const reservation of input.reservations) {
+      reserved.push(await upsertAlertTx(tx, reservation, now, { preserveTerminal: true }));
+    }
+
+    const unknownMarkers = input.unknownIssueMarkers ?? [];
+    if (unknownMarkers.length > 0) {
+      const updated = await tx
+        .update(webScanAlerts)
+        .set({ deliveryState: 'unknown', issueState: 'unknown', updatedAt: now })
+        .where(
+          and(
+            eq(webScanAlerts.siteId, input.siteId),
+            inArray(webScanAlerts.deliveryMarker, [...unknownMarkers]),
+            ...(current.repositoryId === null ? [] : [eq(webScanAlerts.repositoryId, current.repositoryId)]),
+          ),
+        )
+        .returning();
+      for (const row of updated) {
+        await appendAudit(tx, {
+          actor: WEB_SCAN_ALERT_ACTOR,
+          action: 'alert.upsert',
+          targetType: 'alert',
+          targetId: row.id,
+          after: {
+            siteId: row.siteId,
+            deliveryState: row.deliveryState,
+            issueState: row.issueState,
+            issueNumber: row.issueNumber,
+          },
+        });
+      }
+    }
+
+    await tx
+      .update(webScanSites)
+      .set({ alertEpisodes: input.episodes, updatedAt: now })
+      .where(eq(webScanSites.id, input.siteId));
+
     await appendAudit(tx, {
-      actor: WEB_SCAN_ALERT_ACTOR,
-      action: 'alert.upsert',
-      targetType: 'alert',
-      targetId: row.id,
-      after: {
-        siteId: row.siteId,
-        deliveryState: row.deliveryState,
-        issueState: row.issueState,
-        issueNumber: row.issueNumber,
-      },
+      actor,
+      action: 'alert.episodes',
+      targetType: 'site',
+      targetId: input.siteId,
+      before: current.alertEpisodes ?? [],
+      after: input.episodes,
     });
 
-    return toWebScanAlert(row);
+    return reserved;
   });
 }
 

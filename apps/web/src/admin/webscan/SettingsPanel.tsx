@@ -50,7 +50,7 @@ interface PendingConfirmation {
  * approved bindings. Every change goes through one PATCH that carries only the
  * fields the administrator changed.
  */
-export function SettingsPanel() {
+export function SettingsPanel({ currentUserId }: { currentUserId?: string | undefined } = {}) {
   const { t } = useI18n();
   const { showToast } = useToast();
   const { data, isLoading, isError, error } = useWebScanSettingsQuery();
@@ -211,7 +211,10 @@ export function SettingsPanel() {
       {/* Every value the server owns is read from the baseline, never from the
           last answer of the query: an answer that was already on its way when
           the baseline was installed is older than it and must not replace it. */}
-      <ApprovedInstallationsCard installations={baseline.approvedInstallations} />
+      <ApprovedInstallationsCard
+        installations={baseline.approvedInstallations}
+        currentUserId={currentUserId}
+      />
 
       <div className="flex flex-wrap items-center gap-3">
         <button

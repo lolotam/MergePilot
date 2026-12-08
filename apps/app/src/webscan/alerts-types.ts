@@ -82,6 +82,8 @@ export interface AlertEvaluationInput {
    * before it writes): the delivery layer reconciles an ambiguous write by marker.
    */
   issueStates?: readonly AlertIssueObservation[];
+  /** Maximum new open-issue actions allowed on this scheduled scan (defaults to 1). */
+  openIssueBudget?: number;
 }
 
 /** The aggregate counts by severity of one publication. */
