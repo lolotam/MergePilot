@@ -97,7 +97,7 @@ function collectSources(input: VerifyCriteriaInput): CriteriaSource[] {
   for (const rf of input.rulesFiles) {
     sources.push({ label: `RULES_FILE:${rf.path}`, content: rf.content, name: rf.path, kind: 'file' });
   }
-  for (const pi of matchingPathInstructions([...input.pathInstructions], input.filePaths)) {
+  for (const pi of matchingPathInstructions(input.pathInstructions, input.filePaths)) {
     sources.push({
       label: `PATH_INSTRUCTIONS:${pi.path}`,
       content: pi.instructions,

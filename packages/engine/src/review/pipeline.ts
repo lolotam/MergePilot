@@ -36,7 +36,7 @@ import { prepareFollowUp, promptPrOf, type FollowUp } from './follow-up.js';
 import { secretsToRedact, type ReviewModel } from './model.js';
 import { renderManifest, renderNotShown } from './manifest.js';
 import { reviewOutputTokensFor, verifyOutputTokensFor, type OutputLimitDisclosure } from './output-budget.js';
-import { buildReviewPrompt, type ContextFile, type LibraryDoc } from './prompt.js';
+import { buildReviewPrompt, type ContextFile, type LibraryDoc, type PathInstruction } from './prompt.js';
 import type { Finding, ReviewResult, Severity } from './types.js';
 import { redactWithheld, type WithheldItem } from './withheld.js';
 import { anchorIndexOf, placeRejectedFindings, redactPatches, type PlacedRejectedFinding } from './patch-helpers.js';
@@ -215,8 +215,8 @@ export async function runReview(input: RunReviewInput): Promise<ReviewRunResult>
   }));
 
   // Path instructions are workspace text too: redacted like the rules files, for every call.
-  const redactedPathInstructions = reviewCfg.pathInstructions.map((pi) => ({
-    path: redactSecrets(pi.path, knownSecrets).text,
+  const redactedPathInstructions: PathInstruction[] = reviewCfg.pathInstructions.map((pi) => ({
+    path: redactSecrets(pi.path, knownSecrets).text, matchPath: pi.path,
     instructions: redactSecrets(pi.instructions, knownSecrets).text,
   }));
   const promptConfig = { ...config, review: { ...reviewCfg, pathInstructions: redactedPathInstructions } };

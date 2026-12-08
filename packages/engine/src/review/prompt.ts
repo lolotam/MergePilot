@@ -23,6 +23,8 @@ const PR_BODY_MAX_CHARS = 4000;
 export interface PathInstruction {
   path: string;
   instructions: string;
+  /** Raw unredacted glob used only to match raw changed-file paths (#178); never rendered in prompts. */
+  matchPath?: string | undefined;
 }
 
 export interface ReviewableFile {
@@ -179,10 +181,10 @@ export function numberLines(content: string): string {
 
 /** Path instructions whose glob matches at least one changed file. */
 export function matchingPathInstructions(
-  pathInstructions: PathInstruction[],
-  filePaths: string[],
+  pathInstructions: readonly PathInstruction[],
+  filePaths: readonly string[],
 ): PathInstruction[] {
-  return pathInstructions.filter((pi) => filePaths.some((fp) => matchesGlob(fp, pi.path)));
+  return pathInstructions.filter((pi) => filePaths.some((fp) => matchesGlob(fp, pi.matchPath ?? pi.path)));
 }
 
 // ---------------------------------------------------------------------------
