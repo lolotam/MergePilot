@@ -12,8 +12,14 @@ const MASK_RUN_RE = /^([*#xX-])\1{7,}$/;
 // Longer alternatives precede prefixes (`testing` before `test`, plurals before singulars).
 const FIXTURE_TOKEN_RE =
   /(testing|test|placeholders|placeholder|examples|example|fixtures|fixture|samples|sample|dummies|dummy|fakes|fake|mocks|mock|invalid|malformed|expired|revoked|synthetic)/gi;
-const VENDOR_SYNTHETIC_BODY_RE =
-  /^(?:(?:testing|test|fakes?|mocks?|dumm(?:y|ies)|samples?|examples?|placeholders?|fixtures?|invalid|malformed|expired|revoked|synthetic|keys?|tokens?|secrets?|passwords?|creds?|values?|users?|admins?|auth|api)[_-]*|[0-9]+)+$/i;
+const VENDOR_SYNTHETIC_WORDS: readonly string[] = [
+  'testing', 'test', 'fake', 'fakes', 'mock', 'mocks', 'dummy', 'dummies',
+  'sample', 'samples', 'example', 'examples', 'placeholder', 'placeholders',
+  'fixture', 'fixtures', 'invalid', 'malformed', 'expired', 'revoked',
+  'synthetic', 'key', 'keys', 'token', 'tokens', 'secret', 'secrets',
+  'password', 'passwords', 'cred', 'creds', 'value', 'values',
+  'user', 'users', 'admin', 'admins', 'auth', 'api',
+];
 const GENERIC_LABEL_WORDS = new Set([
   'token', 'secret', 'password', 'passwd', 'key', 'apikey', 'credential', 'value',
   'dummy', 'fake', 'mock', 'test', 'testing', 'sample', 'example', 'placeholder',
@@ -92,6 +98,32 @@ function ascendingRunCoverage(value: string, minRun: number): number {
   return covered;
 }
 
+function canSegmentVendorWords(lowerWord: string): boolean {
+  const dp = new Uint8Array(lowerWord.length + 1);
+  dp[0] = 1;
+  for (let i = 0; i < lowerWord.length; i++) {
+    if (dp[i] !== 1) continue;
+    for (const word of VENDOR_SYNTHETIC_WORDS) {
+      if (lowerWord.startsWith(word, i)) {
+        dp[i + word.length] = 1;
+      }
+    }
+  }
+  return dp[lowerWord.length] === 1;
+}
+
+function isVendorSyntheticBody(body: string): boolean {
+  if (!/^[A-Za-z0-9_-]+$/.test(body) || !hasFixtureKeyword(body)) return false;
+  for (const alphaRun of body.split(/[0-9_-]+/)) {
+    if (!alphaRun) continue;
+    const tokens = alphaRun.match(/[A-Z]?[a-z]+|[A-Z]+(?![a-z])/g);
+    if (!tokens || !tokens.every((token) => canSegmentVendorWords(token.toLowerCase()))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Exempts only exact MergePilot `[REDACTED...]` markers and dynamic template expressions whose
  * static text is empty or solely an auth scheme (`Bearer`/`Basic`), keeping real values redacted.
@@ -161,7 +193,7 @@ export function isSyntheticSecretFixture(kind: string, rawValue: string): boolea
   const body = rawValue.replace(KNOWN_PREFIX_RE, '');
   if (!body) return false;
   if (kind === 'aws' && body.endsWith('EXAMPLE')) return true;
-  if (/(.)\1{11,}/.test(body) || /^(?:(.{1,4})\1{3,})$/.test(body)) return true;
+  if (/(.)\1{11,}/.test(body) || /^(.{1,4})\1{3,}$/.test(body)) return true;
   if (ascendingRunCoverage(body, 8) >= Math.max(8, Math.ceil(body.length * 0.6))) return true;
-  return VENDOR_SYNTHETIC_BODY_RE.test(body) && hasFixtureKeyword(body);
+  return isVendorSyntheticBody(body);
 }

@@ -139040,7 +139040,47 @@ var ANGLE_PLACEHOLDER_RE = /^<[A-Z][A-Z0-9_]{2,}>$/;
 var ENV_PLACEHOLDER_RE = /^(?:\$\{[A-Za-z_][A-Za-z0-9_.]*\}|\$[A-Z][A-Z0-9]*_[A-Z0-9_]+|\{\{\s*[A-Za-z_][A-Za-z0-9_.]*\s*\}\})$/;
 var MASK_RUN_RE = /^([*#xX-])\1{7,}$/;
 var FIXTURE_TOKEN_RE = /(testing|test|placeholders|placeholder|examples|example|fixtures|fixture|samples|sample|dummies|dummy|fakes|fake|mocks|mock|invalid|malformed|expired|revoked|synthetic)/gi;
-var VENDOR_SYNTHETIC_BODY_RE = /^(?:(?:testing|test|fakes?|mocks?|dumm(?:y|ies)|samples?|examples?|placeholders?|fixtures?|invalid|malformed|expired|revoked|synthetic|keys?|tokens?|secrets?|passwords?|creds?|values?|users?|admins?|auth|api)[_-]*|[0-9]+)+$/i;
+var VENDOR_SYNTHETIC_WORDS = [
+  "testing",
+  "test",
+  "fake",
+  "fakes",
+  "mock",
+  "mocks",
+  "dummy",
+  "dummies",
+  "sample",
+  "samples",
+  "example",
+  "examples",
+  "placeholder",
+  "placeholders",
+  "fixture",
+  "fixtures",
+  "invalid",
+  "malformed",
+  "expired",
+  "revoked",
+  "synthetic",
+  "key",
+  "keys",
+  "token",
+  "tokens",
+  "secret",
+  "secrets",
+  "password",
+  "passwords",
+  "cred",
+  "creds",
+  "value",
+  "values",
+  "user",
+  "users",
+  "admin",
+  "admins",
+  "auth",
+  "api"
+];
 var GENERIC_LABEL_WORDS = /* @__PURE__ */ new Set([
   "token",
   "secret",
@@ -139131,6 +139171,33 @@ function ascendingRunCoverage(value, minRun) {
   }
   return covered;
 }
+function canSegmentVendorWords(lowerWord) {
+  const dp = new Uint8Array(lowerWord.length + 1);
+  dp[0] = 1;
+  for (let i2 = 0; i2 < lowerWord.length; i2++) {
+    if (dp[i2] !== 1)
+      continue;
+    for (const word of VENDOR_SYNTHETIC_WORDS) {
+      if (lowerWord.startsWith(word, i2)) {
+        dp[i2 + word.length] = 1;
+      }
+    }
+  }
+  return dp[lowerWord.length] === 1;
+}
+function isVendorSyntheticBody(body) {
+  if (!/^[A-Za-z0-9_-]+$/.test(body) || !hasFixtureKeyword(body))
+    return false;
+  for (const alphaRun of body.split(/[0-9_-]+/)) {
+    if (!alphaRun)
+      continue;
+    const tokens = alphaRun.match(/[A-Z]?[a-z]+|[A-Z]+(?![a-z])/g);
+    if (!tokens || !tokens.every((token) => canSegmentVendorWords(token.toLowerCase()))) {
+      return false;
+    }
+  }
+  return true;
+}
 function isNonSecretGenericValue(val, quote) {
   const trimmed = val.trim();
   if (EXACT_REDACTED_MARKER_RE.test(trimmed))
@@ -139192,11 +139259,11 @@ function isSyntheticSecretFixture(kind, rawValue) {
     return false;
   if (kind === "aws" && body.endsWith("EXAMPLE"))
     return true;
-  if (/(.)\1{11,}/.test(body) || /^(?:(.{1,4})\1{3,})$/.test(body))
+  if (/(.)\1{11,}/.test(body) || /^(.{1,4})\1{3,}$/.test(body))
     return true;
   if (ascendingRunCoverage(body, 8) >= Math.max(8, Math.ceil(body.length * 0.6)))
     return true;
-  return VENDOR_SYNTHETIC_BODY_RE.test(body) && hasFixtureKeyword(body);
+  return isVendorSyntheticBody(body);
 }
 
 function computeLineOffsets(text) {

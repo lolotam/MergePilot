@@ -169,4 +169,28 @@ describe('synthetic fixture detection and placeholder redaction (B26 / B12)', ()
     expect(isSyntheticSecretFixture('known', wsCred)).toBe(false);
     expect(isSyntheticSecretFixture('pem', 'unparseable-raw-pem')).toBe(false);
   });
+
+  it('classifies adversarial and camelCase vendor bodies in linear time without backtracking', () => {
+    const advNumeric = ['ghp', '7392816405'.repeat(6) + 'Q'].join('_');
+    const advPrefixedNumeric = ['ghp', 'test', '7392816405'.repeat(6) + 'Q'].join('_');
+    const advRepeatedWords = ['ghp', 'test', 'keysample'.repeat(30) + 'Q'].join('_');
+
+    for (const sample of [advNumeric, advPrefixedNumeric, advRepeatedWords]) {
+      const startMs = performance.now();
+      expect(isSyntheticSecretFixture('github', sample)).toBe(false);
+      expect(performance.now() - startMs).toBeLessThan(50);
+
+      const redacted = redactPatches(
+        [{ path: 'src/auth.test.ts', patch: `@@ -1,0 +1,1 @@\n+const v = "${sample}"` }],
+        [],
+      );
+      expect(redacted.securityFindings).toHaveLength(1);
+      expect(redacted.securityFindings[0]!.title).toBe('Secret detected in patch');
+    }
+
+    const camelSynthetic = ['sk', 'proj', 'APIKeyTesting12345678'].join('-');
+    const concatSynthetic = ['ghp', 'test', 'fakekey1234567890'].join('_');
+    expect(isSyntheticSecretFixture('openai', camelSynthetic)).toBe(true);
+    expect(isSyntheticSecretFixture('github', concatSynthetic)).toBe(true);
+  });
 });
