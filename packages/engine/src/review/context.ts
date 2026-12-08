@@ -105,6 +105,7 @@ const blockKey = (file: Pick<ContextFile, 'path' | 'source'>): string => `${file
 export interface ContextPlanOptions {
   exclude: string[];
   knownSecrets: Secret[];
+  genericOrdinals?: Map<string, number> | undefined;
   /** The files this review covers (after the review's own classification). */
   reviewedPaths: readonly string[];
   /** `review.contextTokens`: the base cap; whole-PR scaling is opt-in. 0 sends nothing. */
@@ -160,7 +161,11 @@ function prepareOne(
 ): PreparedContextFile | undefined {
   if (file.content.includes('\u0000')) return undefined;
   if (!isContextPathAllowed(file.path, { exclude: opts.exclude, isSensitivePath })) return undefined;
-  const redacted = redactSecrets(file.content, opts.knownSecrets).text;
+  const redacted = redactSecrets(
+    file.content,
+    opts.knownSecrets,
+    opts.genericOrdinals ? { genericOrdinals: opts.genericOrdinals } : undefined,
+  ).text;
   const source = file.kind === 'pr-change' ? ({ source: 'pull-request' } as const) : {};
   const shown = cutAtLineBreak({ path: file.path, content: redacted, reason: file.reason, ...source }, maxFileTokens);
   const tokens = estimateTokens(renderContextFile(shown)) + BLOCK_OVERHEAD_TOKENS;

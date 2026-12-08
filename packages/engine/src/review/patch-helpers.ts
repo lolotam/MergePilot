@@ -1,6 +1,7 @@
 import type { Secret } from '../credentials/secret.js';
 import { parsePatch, type ParsedPatch } from '../diff/parse-patch.js';
-import { redactSecrets } from '../security/redact.js';
+import { redactSecrets, type RedactionDetail } from '../security/redact.js';
+import { isSyntheticSecretFixture, isTestOrFixturePath } from '../security/synthetic-fixture.js';
 import { anchorFindings } from '../validate/anchor.js';
 import { SEVERITY_RANK, type Finding, type Severity } from './types.js';
 import type { RejectedFinding } from './verify.js';
@@ -27,6 +28,7 @@ export function makeRedactionFinding(
   line: number,
   kind: string,
   idIndex: number,
+  evidence = `[REDACTED:${kind}]`,
 ): Finding {
   return {
     id: `sec${idIndex}`,
@@ -37,7 +39,7 @@ export function makeRedactionFinding(
     body: `A secret of kind "${kind}" was detected in this added line and redacted before review.`,
     severity: 'high',
     category: 'security',
-    evidence: `[REDACTED:${kind}]`,
+    evidence,
     confidence: 1,
   };
 }
@@ -78,29 +80,38 @@ export function buildPatchLineToNewLineMap(patch: string): Map<number, number> {
 }
 
 /**
- * Redacts every patch before any model call and turns each secret found on an added line into a
- * security finding (secrets on context or removed lines are redacted without a finding).
+ * Redacts every patch before any model call and turns each real secret found on an added line into
+ * a security finding (secrets on context/removed lines or clearly synthetic test-fixture values
+ * are redacted without emitting noisy high-severity findings).
  */
 export function redactPatches(
   files: ReadonlyArray<{ path: string; patch: string }>,
   knownSecrets: Secret[],
-): { files: Array<{ path: string; patch: string }>; securityFindings: Finding[] } {
+): { files: Array<{ path: string; patch: string }>; securityFindings: Finding[]; genericOrdinals: Map<string, number> } {
   const redacted: Array<{ path: string; patch: string }> = [];
   const securityFindings: Finding[] = [];
+  const genericOrdinals = new Map<string, number>();
   for (const file of files) {
-    const result = redactSecrets(file.patch, knownSecrets);
+    const details: RedactionDetail[] = [];
+    const result = redactSecrets(file.patch, knownSecrets, {
+      genericOrdinals,
+      onRedaction: (detail) => details.push(detail),
+    });
     redacted.push({ path: file.path, patch: result.text });
     // redactSecrets reports patch-text line numbers; map them to new-side file lines.
     const patchLineToNewLine = buildPatchLineToNewLineMap(file.patch);
     const parsed = parsePatch(file.patch);
-    for (const found of result.found) {
-      const newSideLine = patchLineToNewLine.get(found.line);
-      if (newSideLine !== undefined && parsed.addedLines.has(newSideLine)) {
-        securityFindings.push(makeRedactionFinding(file.path, newSideLine, found.kind, securityFindings.length + 1));
-      }
+    const testOrFixture = isTestOrFixturePath(file.path);
+    for (const detail of details) {
+      const newSideLine = patchLineToNewLine.get(detail.line);
+      if (newSideLine === undefined || !parsed.addedLines.has(newSideLine)) continue;
+      if (testOrFixture && isSyntheticSecretFixture(detail.kind, detail.rawValue)) continue;
+      securityFindings.push(
+        makeRedactionFinding(file.path, newSideLine, detail.kind, securityFindings.length + 1, detail.replacement),
+      );
     }
   }
-  return { files: redacted, securityFindings };
+  return { files: redacted, securityFindings, genericOrdinals };
 }
 
 /**

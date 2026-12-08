@@ -139032,6 +139032,338 @@ function responseSchemaInstruction(schema) {
 ${JSON.stringify(schema)}`;
 }
 
+var TEST_PATH_RE = /(?:^|\/)(?:__tests__|__mocks__|__fixtures__|test|tests|e2e|spec|specs|testdata|fixtures)\/|(?:\.(?:test|spec|fixtures?)\.[^./]+$|\/test_[^/]+\.py$|^test_[^/]+\.py$|_test\.(?:py|go|rs)$|(?:^|\/)conftest\.py$)/i;
+var EXACT_REDACTED_MARKER_RE = /^\[REDACTED(?::(?:known|anthropic|openai|google|github|aws|pem|generic(?:#\d{1,3})?|entropy(?:#\d{1,3})?))?\]$/;
+var SCHEME_ONLY_STATIC_RE = /^\s*(?:(?:Bearer|Basic)\s+)?$/i;
+var SAFE_TEMPLATE_EXPR_RE = /^\s*[A-Za-z_$][A-Za-z0-9_$.]*(?:\(\s*(?:[A-Za-z_$][A-Za-z0-9_$.]*(?:\s*,\s*[A-Za-z_$][A-Za-z0-9_$.]*)*)?\s*\))?\s*$/;
+var ANGLE_PLACEHOLDER_RE = /^<[A-Z][A-Z0-9_]{2,}>$/;
+var ENV_PLACEHOLDER_RE = /^(?:\$\{[A-Za-z_][A-Za-z0-9_.]*\}|\$[A-Z][A-Z0-9]*_[A-Z0-9_]+|\{\{\s*[A-Za-z_][A-Za-z0-9_.]*\s*\}\})$/;
+var MASK_RUN_RE = /^([*#xX-])\1{7,}$/;
+var FIXTURE_TOKEN_RE = /(testing|test|placeholders|placeholder|examples|example|fixtures|fixture|samples|sample|dummies|dummy|fakes|fake|mocks|mock|invalid|malformed|expired|revoked|synthetic)/gi;
+var VENDOR_SYNTHETIC_WORDS = [
+  "testing",
+  "test",
+  "fake",
+  "fakes",
+  "mock",
+  "mocks",
+  "dummy",
+  "dummies",
+  "sample",
+  "samples",
+  "example",
+  "examples",
+  "placeholder",
+  "placeholders",
+  "fixture",
+  "fixtures",
+  "invalid",
+  "malformed",
+  "expired",
+  "revoked",
+  "synthetic",
+  "key",
+  "keys",
+  "token",
+  "tokens",
+  "secret",
+  "secrets",
+  "password",
+  "passwords",
+  "cred",
+  "creds",
+  "value",
+  "values",
+  "user",
+  "users",
+  "admin",
+  "admins",
+  "auth",
+  "api"
+];
+var GENERIC_SYNTHETIC_WORDS = [
+  ...VENDOR_SYNTHETIC_WORDS,
+  "my",
+  "our",
+  "your",
+  "the",
+  "for",
+  "new",
+  "old",
+  "raw",
+  "bad",
+  "valid",
+  "local",
+  "unit",
+  "dev",
+  "access",
+  "refresh",
+  "session",
+  "client",
+  "server",
+  "service",
+  "app",
+  "bearer",
+  "basic",
+  "header",
+  "private",
+  "public",
+  "passwd",
+  "apikey",
+  "credential",
+  "credentials",
+  "data",
+  "base",
+  "pem",
+  "rsa"
+];
+var GENERIC_LABEL_WORDS = /* @__PURE__ */ new Set([
+  "token",
+  "secret",
+  "password",
+  "passwd",
+  "key",
+  "apikey",
+  "credential",
+  "value",
+  "dummy",
+  "fake",
+  "mock",
+  "test",
+  "testing",
+  "sample",
+  "example",
+  "placeholder",
+  "fixture",
+  "raw",
+  "private"
+]);
+var GENERIC_PROSE_WORDS = /* @__PURE__ */ new Set([...GENERIC_LABEL_WORDS, ...GENERIC_SYNTHETIC_WORDS]);
+var SIMPLE_GENERIC_SHAPE_RE = /^[A-Za-z0-9_.:/-]+$/;
+var PEM_INNER_RE = /^-----BEGIN [A-Z0-9_ -]*PRIVATE KEY-----([\s\S]*?)-----END [A-Z0-9_ -]*PRIVATE KEY-----$/;
+var PEM_TAIL_BOUNDARY_RE = /^(?:\\[rnt])*['"`]\s*[+,]?$/;
+var PEM_HEAD_BOUNDARY_RE = /^[+,]?\s*[bBrR]?['"`](?:\\[rnt])*$/;
+var PEM_QUOTED_LINE_RE = /^(?:\+\s*)?[bBrR]?(['"`])([A-Za-z0-9+/=_.:\\ -]*)\1(?:\s*[+,])?$/;
+var KNOWN_PREFIX_RE = /^(?:sk-ant-(?:api\d+-|oat\d+-)?|sk-proj-|sk-|AIza(?:Sy)?|(?:gh[posu]|github_pat)_|AKIA)/;
+var ALPHANUM_SEQUENCE = "0123456789abcdefghijklmnopqrstuvwxyz";
+function isAsciiLetter(ch) {
+  return ch !== void 0 && (ch >= "A" && ch <= "Z" || ch >= "a" && ch <= "z");
+}
+function isUpperAscii(ch) {
+  return ch !== void 0 && ch >= "A" && ch <= "Z";
+}
+function stripSafeTemplateExpressions(raw) {
+  let out = "";
+  let i2 = 0;
+  while (i2 < raw.length) {
+    if (raw[i2] === "$" && raw[i2 + 1] === "{") {
+      const exprStart = i2 + 2;
+      let depth2 = 1;
+      i2 = exprStart;
+      while (i2 < raw.length && depth2 > 0) {
+        if (raw[i2] === "{")
+          depth2++;
+        else if (raw[i2] === "}")
+          depth2--;
+        i2++;
+      }
+      if (depth2 !== 0)
+        return null;
+      const expr = raw.slice(exprStart, i2 - 1);
+      if (!SAFE_TEMPLATE_EXPR_RE.test(expr))
+        return null;
+      continue;
+    }
+    out += raw[i2];
+    i2++;
+  }
+  return out;
+}
+function hasFixtureKeyword(rawValue) {
+  for (const match3 of rawValue.matchAll(FIXTURE_TOKEN_RE)) {
+    const word = match3[1];
+    const start = match3.index;
+    const prev = start > 0 ? rawValue[start - 1] : void 0;
+    const next = rawValue[start + word.length];
+    const leftOk = !isAsciiLetter(prev) || prev >= "a" && prev <= "z" && isUpperAscii(word[0]);
+    const rightOk = !isAsciiLetter(next) || isUpperAscii(next);
+    const consistentCase = word === word.toLowerCase() || word === word.toUpperCase() || isUpperAscii(word[0]) && word.slice(1) === word.slice(1).toLowerCase();
+    if (leftOk && rightOk && consistentCase)
+      return true;
+  }
+  return false;
+}
+function ascendingRunCoverage(value, minRun) {
+  const lower2 = value.toLowerCase();
+  let covered = 0;
+  let i2 = 0;
+  while (i2 <= lower2.length - minRun) {
+    if (!ALPHANUM_SEQUENCE.includes(lower2.slice(i2, i2 + minRun))) {
+      i2++;
+      continue;
+    }
+    let len = minRun;
+    while (i2 + len < lower2.length && ALPHANUM_SEQUENCE.includes(lower2.slice(i2, i2 + len + 1))) {
+      len++;
+    }
+    covered += len;
+    i2 += len;
+  }
+  return covered;
+}
+function isSyntheticDigitRun(digits) {
+  if (digits.length <= 8 || /^(\d{1,2})\1+$/.test(digits))
+    return true;
+  return ascendingRunCoverage(digits, 4) >= Math.ceil(digits.length * 0.8);
+}
+function canSegmentWords(lowerWord, words) {
+  const dp = new Uint8Array(lowerWord.length + 1);
+  dp[0] = 1;
+  for (let i2 = 0; i2 < lowerWord.length; i2++) {
+    if (dp[i2] !== 1)
+      continue;
+    for (const word of words) {
+      if (lowerWord.startsWith(word, i2)) {
+        dp[i2 + word.length] = 1;
+      }
+    }
+  }
+  return dp[lowerWord.length] === 1;
+}
+function isStructuredSyntheticValue(value, shapeRe, splitRe, words) {
+  if (!shapeRe.test(value) || !hasFixtureKeyword(value))
+    return false;
+  for (const numMatch of value.matchAll(/[0-9]+/g)) {
+    if (!isSyntheticDigitRun(numMatch[0]))
+      return false;
+  }
+  for (const alphaRun of value.split(splitRe)) {
+    if (!alphaRun)
+      continue;
+    const tokens = alphaRun.match(/[A-Z]?[a-z]+|[A-Z]+(?![a-z])/g);
+    if (!tokens || !tokens.every((token) => canSegmentWords(token.toLowerCase(), words))) {
+      return false;
+    }
+  }
+  return true;
+}
+function isNonSecretGenericValue(val, quote) {
+  const trimmed = val.trim();
+  if (EXACT_REDACTED_MARKER_RE.test(trimmed))
+    return true;
+  if (quote === "`" && val.includes("${")) {
+    const staticText = stripSafeTemplateExpressions(val);
+    if (staticText !== null && SCHEME_ONLY_STATIC_RE.test(staticText))
+      return true;
+  }
+  return false;
+}
+function isTestOrFixturePath(path12) {
+  return TEST_PATH_RE.test(path12.replace(/\\/g, "/"));
+}
+function isSyntheticPem(rawValue) {
+  const inner = PEM_INNER_RE.exec(rawValue.trim())?.[1];
+  if (!inner)
+    return false;
+  const rawLines = inner.split(/\r?\n/);
+  const lastRaw = rawLines[rawLines.length - 1] ?? "";
+  const hasDiffPrefix = rawLines.length >= 2 && lastRaw.length > 0 && /^[+ -]/.test(lastRaw) && rawLines.slice(1).every((l) => l.length === 0 || /^[+ -]/.test(l));
+  const trimmedLines = rawLines.map((line, idx) => (hasDiffPrefix && idx > 0 && line.length > 0 ? line.slice(1) : line).trim());
+  const firstLine = trimmedLines[0] ?? "";
+  const lastLine = trimmedLines[trimmedLines.length - 1] ?? "";
+  const quotedBlock = trimmedLines.length >= 2 && (PEM_TAIL_BOUNDARY_RE.test(firstLine) || PEM_HEAD_BOUNDARY_RE.test(lastLine));
+  const unwrappedLines = [];
+  if (quotedBlock) {
+    if (!PEM_TAIL_BOUNDARY_RE.test(firstLine) || !PEM_HEAD_BOUNDARY_RE.test(lastLine)) {
+      return false;
+    }
+    for (let i2 = 1; i2 < trimmedLines.length - 1; i2++) {
+      const line = trimmedLines[i2];
+      if (!line)
+        continue;
+      const quoted = PEM_QUOTED_LINE_RE.exec(line);
+      if (!quoted)
+        return false;
+      unwrappedLines.push(quoted[2]);
+    }
+  } else {
+    unwrappedLines.push(...trimmedLines);
+  }
+  const pieces = [];
+  for (const entry of unwrappedLines) {
+    for (const part of entry.replace(/\\r\\n|\\[rnt]/g, "\n").split("\n")) {
+      const clean = part.trim();
+      if (!clean || /^(?:Proc-Type|DEK-Info):\s/i.test(clean))
+        continue;
+      if (!/^[A-Za-z0-9+/=_.-]+$/.test(clean))
+        return false;
+      pieces.push(clean);
+    }
+  }
+  const compact = pieces.join("");
+  if (!compact)
+    return inner.trim().length === 0;
+  if (compact.includes(".")) {
+    return /^[A-Za-z0-9+/=_-]{0,24}\.{3}[A-Za-z0-9+/=_-]{0,24}$/.test(compact);
+  }
+  if (compact.length <= 16) {
+    return /^[A-Za-z0-9+/=]+$/.test(compact) || isStructuredSyntheticValue(compact, /^[A-Za-z0-9_-]+$/, /[0-9_-]+/, GENERIC_SYNTHETIC_WORDS);
+  }
+  if (!/^[A-Za-z0-9+/=]+$/.test(compact)) {
+    return isStructuredSyntheticValue(compact, /^[A-Za-z0-9_-]+$/, /[0-9_-]+/, GENERIC_SYNTHETIC_WORDS);
+  }
+  return /^(.{1,4})\1{3,}$/.test(compact) || isStructuredSyntheticValue(compact, /^[A-Za-z0-9_-]+$/, /[0-9_-]+/, VENDOR_SYNTHETIC_WORDS);
+}
+function isSyntheticGeneric(rawValue) {
+  const trimmed = rawValue.trim();
+  if (/^\d+$/.test(trimmed))
+    return false;
+  if (ANGLE_PLACEHOLDER_RE.test(trimmed) || ENV_PLACEHOLDER_RE.test(trimmed) || MASK_RUN_RE.test(trimmed)) {
+    return true;
+  }
+  if (trimmed.includes("${")) {
+    const staticText = stripSafeTemplateExpressions(trimmed);
+    if (staticText !== null) {
+      const bare = staticText.replace(/^\s*(?:Bearer|Basic)\s+/i, "");
+      if (!/[A-Za-z]/.test(bare) && !/\d{5,}/.test(bare) && bare.length <= 8)
+        return true;
+    }
+  }
+  if (trimmed.length <= 24 && /^[a-z]+(?:\s+[a-z]+){1,2}$/i.test(trimmed)) {
+    const words = trimmed.toLowerCase().split(/\s+/);
+    if (words.some((w) => GENERIC_LABEL_WORDS.has(w)) && words.every((w) => GENERIC_PROSE_WORDS.has(w))) {
+      return true;
+    }
+  }
+  if (/^([A-Za-z*#_-])\1{7,}$/.test(trimmed))
+    return true;
+  if (/[A-Za-z]/.test(trimmed)) {
+    if (/^(.{1,4})\1{3,}$/.test(trimmed))
+      return true;
+    if (ascendingRunCoverage(trimmed, 8) >= Math.max(8, Math.ceil(trimmed.length * 0.75)))
+      return true;
+  }
+  return isStructuredSyntheticValue(trimmed, SIMPLE_GENERIC_SHAPE_RE, /[0-9_.:/-]+/, GENERIC_SYNTHETIC_WORDS);
+}
+function isSyntheticSecretFixture(kind, rawValue) {
+  if (kind === "known")
+    return false;
+  if (kind === "pem")
+    return isSyntheticPem(rawValue);
+  if (kind === "generic")
+    return isSyntheticGeneric(rawValue);
+  const body = rawValue.replace(KNOWN_PREFIX_RE, "");
+  if (!body)
+    return false;
+  if (kind === "aws" && body.endsWith("EXAMPLE"))
+    return true;
+  if (/^(.{1,4})\1{3,}$/.test(body))
+    return true;
+  if (ascendingRunCoverage(body, 8) >= Math.max(8, Math.ceil(body.length * 0.75)))
+    return true;
+  return isStructuredSyntheticValue(body, /^[A-Za-z0-9_-]+$/, /[0-9_-]+/, VENDOR_SYNTHETIC_WORDS);
+}
+
 function computeLineOffsets(text) {
   const offsets = [0];
   for (let i2 = 0; i2 < text.length; i2++) {
@@ -139069,6 +139401,19 @@ var TOKEN_PATTERNS = [
   { regex: /(?<![A-Za-z0-9_])(?:gh[posu]|github_pat)_[A-Za-z0-9_]{8,}(?![A-Za-z0-9_])/g, kind: "github", priority: 50 },
   { regex: /(?<![A-Z0-9])AKIA[A-Z0-9]{16}(?![A-Z0-9])/g, kind: "aws", priority: 50 }
 ];
+var MAX_GENERIC_ORDINALS = 256;
+function genericReplacementFor(rawValue, ordinals) {
+  if (!ordinals)
+    return "[REDACTED:generic]";
+  let ordinal = ordinals.get(rawValue);
+  if (ordinal === void 0) {
+    if (ordinals.size >= MAX_GENERIC_ORDINALS)
+      return "[REDACTED:generic]";
+    ordinal = ordinals.size + 1;
+    ordinals.set(rawValue, ordinal);
+  }
+  return `[REDACTED:generic#${ordinal}]`;
+}
 function redactSecrets(text, knownSecrets = [], options) {
   const lineOffsets = computeLineOffsets(text);
   const candidates = [];
@@ -139111,6 +139456,8 @@ function redactSecrets(text, knownSecrets = [], options) {
     const fullMatch = genMatch[0];
     const quote = genMatch[1] ?? "";
     const val = genMatch[2] ?? "";
+    if (isNonSecretGenericValue(val, quote))
+      continue;
     const target = `${quote}${val}${quote}`;
     const quoteStartInMatch = fullMatch.lastIndexOf(target);
     const valStart = quoteStartInMatch !== -1 ? genMatch.index + quoteStartInMatch + quote.length : genMatch.index + fullMatch.indexOf(val);
@@ -139147,13 +139494,16 @@ function redactSecrets(text, knownSecrets = [], options) {
   let lastIndex = 0;
   const found = [];
   for (const match3 of accepted) {
+    const rawValue = text.slice(match3.start, match3.end);
+    const replacement = match3.kind === "generic" ? genericReplacementFor(rawValue, options?.genericOrdinals) : match3.replacement;
     redactedText += text.slice(lastIndex, match3.start);
-    redactedText += match3.replacement;
+    redactedText += replacement;
     if (options?.keepLineBreaks) {
-      redactedText += "\n".repeat((text.slice(match3.start, match3.end).match(/\n/g) ?? []).length);
+      redactedText += "\n".repeat((rawValue.match(/\n/g) ?? []).length);
     }
     lastIndex = match3.end;
     found.push({ kind: match3.kind, line: match3.line });
+    options?.onRedaction?.({ kind: match3.kind, line: match3.line, rawValue, replacement });
   }
   redactedText += text.slice(lastIndex);
   return {
@@ -143102,7 +143452,7 @@ function prepareOne(file2, forPaths, maxFileTokens, opts) {
     return void 0;
   if (!isContextPathAllowed(file2.path, { exclude: opts.exclude, isSensitivePath }))
     return void 0;
-  const redacted = redactSecrets(file2.content, opts.knownSecrets).text;
+  const redacted = redactSecrets(file2.content, opts.knownSecrets, opts.genericOrdinals ? { genericOrdinals: opts.genericOrdinals } : void 0).text;
   const source = file2.kind === "pr-change" ? { source: "pull-request" } : {};
   const shown2 = cutAtLineBreak({ path: file2.path, content: redacted, reason: file2.reason, ...source }, maxFileTokens);
   const tokens = estimateTokens(renderContextFile(shown2)) + BLOCK_OVERHEAD_TOKENS;
@@ -144145,7 +144495,7 @@ function placeRejectedFindings(rejected, patchIndex, minSeverity) {
     kind: inline.has(rejection.finding) ? "inline" : "summaryOnly"
   }));
 }
-function makeRedactionFinding(path12, line, kind, idIndex) {
+function makeRedactionFinding(path12, line, kind, idIndex, evidence = `[REDACTED:${kind}]`) {
   return {
     id: `sec${idIndex}`,
     path: path12,
@@ -144155,7 +144505,7 @@ function makeRedactionFinding(path12, line, kind, idIndex) {
     body: `A secret of kind "${kind}" was detected in this added line and redacted before review.`,
     severity: "high",
     category: "security",
-    evidence: `[REDACTED:${kind}]`,
+    evidence,
     confidence: 1
   };
 }
@@ -144189,19 +144539,27 @@ function buildPatchLineToNewLineMap(patch) {
 function redactPatches(files, knownSecrets) {
   const redacted = [];
   const securityFindings = [];
+  const genericOrdinals = /* @__PURE__ */ new Map();
   for (const file2 of files) {
-    const result = redactSecrets(file2.patch, knownSecrets);
+    const details = [];
+    const result = redactSecrets(file2.patch, knownSecrets, {
+      genericOrdinals,
+      onRedaction: (detail) => details.push(detail)
+    });
     redacted.push({ path: file2.path, patch: result.text });
     const patchLineToNewLine = buildPatchLineToNewLineMap(file2.patch);
     const parsed = parsePatch(file2.patch);
-    for (const found of result.found) {
-      const newSideLine = patchLineToNewLine.get(found.line);
-      if (newSideLine !== void 0 && parsed.addedLines.has(newSideLine)) {
-        securityFindings.push(makeRedactionFinding(file2.path, newSideLine, found.kind, securityFindings.length + 1));
-      }
+    const testOrFixture = isTestOrFixturePath(file2.path);
+    for (const detail of details) {
+      const newSideLine = patchLineToNewLine.get(detail.line);
+      if (newSideLine === void 0 || !parsed.addedLines.has(newSideLine))
+        continue;
+      if (testOrFixture && isSyntheticSecretFixture(detail.kind, detail.rawValue))
+        continue;
+      securityFindings.push(makeRedactionFinding(file2.path, newSideLine, detail.kind, securityFindings.length + 1, detail.replacement));
     }
   }
-  return { files: redacted, securityFindings };
+  return { files: redacted, securityFindings, genericOrdinals };
 }
 function anchorIndexOf(reviewed, anchorFiles) {
   const index = /* @__PURE__ */ new Map();
@@ -145423,10 +145781,11 @@ async function runReview(input2) {
     instructions: redactSecrets(pi.instructions, knownSecrets).text
   }));
   const promptConfig = { ...config2, review: { ...reviewCfg, pathInstructions: redactedPathInstructions } };
-  const { files: redactedReviewableFiles, securityFindings } = redactPatches(reviewableFiles, knownSecrets);
+  const { files: redactedReviewableFiles, securityFindings, genericOrdinals } = redactPatches(reviewableFiles, knownSecrets);
   const context = new ContextPlan(input2.contextFiles ?? [], {
     exclude: reviewCfg.exclude,
     knownSecrets,
+    genericOrdinals,
     reviewedPaths: redactedReviewableFiles.map((f3) => f3.path),
     contextTokens: reviewCfg.contextTokens ?? DEFAULT_CONTEXT_TOKENS,
     batchTokens: limits2.batchTokens,

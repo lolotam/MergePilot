@@ -1,5 +1,6 @@
 import type { Secret } from '../credentials/secret.js';
 import { credentialSecretValues } from '../credentials/subscription.js';
+import { isNonSecretGenericValue } from './synthetic-fixture.js';
 
 export type RedactionKind =
   | 'known'
@@ -14,6 +15,19 @@ export type RedactionKind =
 export interface RedactionFinding {
   kind: string;
   line: number;
+}
+
+export interface RedactionDetail extends RedactionFinding {
+  rawValue: string;
+  replacement: string;
+}
+
+export interface RedactOptions {
+  keepLineBreaks?: boolean | undefined;
+  /** Shared per-review ordinal map so distinct generic values render as `[REDACTED:generic#1]`, `#2`, ... */
+  genericOrdinals?: Map<string, number> | undefined;
+  /** Internal observer for matched spans without changing `RedactResult.found` shape. */
+  onRedaction?: ((detail: RedactionDetail) => void) | undefined;
 }
 
 export interface RedactResult {
@@ -76,6 +90,19 @@ const TOKEN_PATTERNS: readonly TokenPattern[] = [
   { regex: /(?<![A-Z0-9])AKIA[A-Z0-9]{16}(?![A-Z0-9])/g, kind: 'aws', priority: 50 },
 ];
 
+const MAX_GENERIC_ORDINALS = 256;
+
+function genericReplacementFor(rawValue: string, ordinals?: Map<string, number>): string {
+  if (!ordinals) return '[REDACTED:generic]';
+  let ordinal = ordinals.get(rawValue);
+  if (ordinal === undefined) {
+    if (ordinals.size >= MAX_GENERIC_ORDINALS) return '[REDACTED:generic]';
+    ordinal = ordinals.size + 1;
+    ordinals.set(rawValue, ordinal);
+  }
+  return `[REDACTED:generic#${ordinal}]`;
+}
+
 /**
  * Replaces known secret values and well-known credential formats with `[REDACTED:<kind>]`
  * before any text leaves the runner. Overlaps resolve by priority, then length, then position.
@@ -83,7 +110,7 @@ const TOKEN_PATTERNS: readonly TokenPattern[] = [
 export function redactSecrets(
   text: string,
   knownSecrets: Secret[] = [],
-  options?: { keepLineBreaks?: boolean },
+  options?: RedactOptions,
 ): RedactResult {
   const lineOffsets = computeLineOffsets(text);
   const candidates: MatchCandidate[] = [];
@@ -130,6 +157,7 @@ export function redactSecrets(
     const fullMatch = genMatch[0];
     const quote = genMatch[1] ?? '';
     const val = genMatch[2] ?? '';
+    if (isNonSecretGenericValue(val, quote)) continue;
     const target = `${quote}${val}${quote}`;
     const quoteStartInMatch = fullMatch.lastIndexOf(target);
     const valStart = quoteStartInMatch !== -1
@@ -177,13 +205,18 @@ export function redactSecrets(
   const found: RedactionFinding[] = [];
 
   for (const match of accepted) {
+    const rawValue = text.slice(match.start, match.end);
+    const replacement = match.kind === 'generic'
+      ? genericReplacementFor(rawValue, options?.genericOrdinals)
+      : match.replacement;
     redactedText += text.slice(lastIndex, match.start);
-    redactedText += match.replacement;
+    redactedText += replacement;
     if (options?.keepLineBreaks) {
-      redactedText += '\n'.repeat((text.slice(match.start, match.end).match(/\n/g) ?? []).length);
+      redactedText += '\n'.repeat((rawValue.match(/\n/g) ?? []).length);
     }
     lastIndex = match.end;
     found.push({ kind: match.kind, line: match.line });
+    options?.onRedaction?.({ kind: match.kind, line: match.line, rawValue, replacement });
   }
   redactedText += text.slice(lastIndex);
 
