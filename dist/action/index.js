@@ -139036,20 +139036,28 @@ var TEST_PATH_RE = /(?:^|\/)(?:__tests__|__mocks__|__fixtures__|test|tests|fixtu
 var REDACTED_MARKER_RE = /^\[REDACTED(?::[^\]]+)?\]$/i;
 var STAR_REDACTED_RE = /^\*{3,}REDACTED\*{3,}$/i;
 var ANGLE_PLACEHOLDER_RE = /^<[A-Za-z0-9_.:-]+>$/;
-var ENV_PLACEHOLDER_RE = /^(?:\$\{[A-Za-z0-9_.:?-]+\}|\$[A-Z][A-Z0-9_]{2,}|\{\{\s*[A-Za-z0-9_.-]+\s*\}\})$/;
+var ENV_PLACEHOLDER_RE = /^(?:\$\{[A-Za-z_][A-Za-z0-9_.]*\}|\$[A-Z][A-Z0-9_]{2,}|\{\{\s*[A-Za-z_][A-Za-z0-9_.]*\s*\}\})$/;
 var MASK_RUN_RE = /^([*xX0#._-])\1{7,}$/;
-var FIXTURE_WORD_RE = /(?:test|fake|mock|dummy|sample|example|placeholder|fixture|invalid|malformed|expired|revoked|stub|synthetic)/i;
+var SAFE_TEMPLATE_EXPR_RE = /^\s*[A-Za-z_$][A-Za-z0-9_$.]*(?:\(\s*(?:[A-Za-z_$][A-Za-z0-9_$.]*(?:\s*,\s*[A-Za-z_$][A-Za-z0-9_$.]*)*)?\s*\))?\s*$/;
+var FIXTURE_TOKEN_RE = /(test|testing|fake|mock|dummy|sample|example|placeholder|fixture|invalid|malformed|expired|revoked|synthetic)/gi;
 var PLAIN_PROSE_RE = /^[a-z]+(?:\s+[a-z]+)+$/i;
-var PEM_INNER_RE = /^-----BEGIN [A-Z0-9_ -]*PRIVATE KEY-----([\s\S]*?)-----END [A-Z0-9_ -]*PRIVATE KEY-----$/;
+var PEM_INNER_RE = /^-----BEGIN [A-Z0-9_ -]*PRIVATE KEY-----([\s\S]*?)[+ -]?-----END [A-Z0-9_ -]*PRIVATE KEY-----$/;
 var KNOWN_PREFIX_RE = /^(?:sk-ant-(?:api\d+-|oat\d+-)?|sk-proj-|sk-|AIza(?:Sy)?|(?:gh[posu]|github_pat)_|AKIA)/;
 var ALPHANUM_SEQUENCE = "0123456789abcdefghijklmnopqrstuvwxyz";
-function stripTemplateExpressions(raw) {
+function isAsciiLetter(ch) {
+  return ch !== void 0 && (ch >= "A" && ch <= "Z" || ch >= "a" && ch <= "z");
+}
+function isUpperAscii(ch) {
+  return ch !== void 0 && ch >= "A" && ch <= "Z";
+}
+function stripSafeTemplateExpressions(raw) {
   let out = "";
   let i2 = 0;
   while (i2 < raw.length) {
     if (raw[i2] === "$" && raw[i2 + 1] === "{") {
+      const exprStart = i2 + 2;
       let depth2 = 1;
-      i2 += 2;
+      i2 = exprStart;
       while (i2 < raw.length && depth2 > 0) {
         if (raw[i2] === "{")
           depth2++;
@@ -139057,12 +139065,31 @@ function stripTemplateExpressions(raw) {
           depth2--;
         i2++;
       }
+      if (depth2 !== 0)
+        return null;
+      const expr = raw.slice(exprStart, i2 - 1);
+      if (!SAFE_TEMPLATE_EXPR_RE.test(expr))
+        return null;
       continue;
     }
     out += raw[i2];
     i2++;
   }
   return out;
+}
+function hasFixtureKeyword(rawValue) {
+  for (const match3 of rawValue.matchAll(FIXTURE_TOKEN_RE)) {
+    const word = match3[1];
+    const start = match3.index;
+    const prev = start > 0 ? rawValue[start - 1] : void 0;
+    const next = rawValue[start + word.length];
+    const leftOk = !isAsciiLetter(prev) || prev >= "a" && prev <= "z" && isUpperAscii(word[0]);
+    const rightOk = !isAsciiLetter(next) || isUpperAscii(next);
+    const consistentCase = word === word.toLowerCase() || word === word.toUpperCase() || isUpperAscii(word[0]) && word.slice(1) === word.slice(1).toLowerCase();
+    if (leftOk && rightOk && consistentCase)
+      return true;
+  }
+  return false;
 }
 function hasAscendingRun(value, minRun) {
   const lower2 = value.toLowerCase();
@@ -139074,8 +139101,11 @@ function hasAscendingRun(value, minRun) {
 }
 function isNonSecretGenericValue(val, quote) {
   if (quote === "`" && val.includes("${")) {
-    const staticText = stripTemplateExpressions(val).replace(/^\s*(?:Bearer|Basic)\s+/i, "");
-    const staticAlnumCount = (staticText.match(/[A-Za-z0-9]/g) ?? []).length;
+    const staticText = stripSafeTemplateExpressions(val);
+    if (staticText === null)
+      return false;
+    const trimmedStatic = staticText.replace(/^\s*(?:Bearer|Basic)\s+/i, "");
+    const staticAlnumCount = (trimmedStatic.match(/[A-Za-z0-9]/g) ?? []).length;
     if (staticAlnumCount < 8)
       return true;
   }
@@ -139088,7 +139118,7 @@ function isTestOrFixturePath(path12) {
 function isSyntheticSecretFixture(kind, rawValue) {
   if (kind === "known")
     return false;
-  if (FIXTURE_WORD_RE.test(rawValue))
+  if (hasFixtureKeyword(rawValue))
     return true;
   if (kind === "generic" && PLAIN_PROSE_RE.test(rawValue.trim()))
     return true;
@@ -139096,7 +139126,7 @@ function isSyntheticSecretFixture(kind, rawValue) {
     const inner = PEM_INNER_RE.exec(rawValue.trim())?.[1];
     if (!inner)
       return true;
-    const compact = inner.replace(/\s+/g, "");
+    const compact = inner.split(/\r?\n/).map((line) => line.replace(/^[+ -]/, "").trim()).join("");
     return compact.length < 44 || !/^[A-Za-z0-9+/=]+$/.test(compact);
   }
   const body = rawValue.replace(KNOWN_PREFIX_RE, "");

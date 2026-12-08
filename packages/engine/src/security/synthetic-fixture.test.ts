@@ -25,6 +25,17 @@ describe('synthetic fixture detection and placeholder redaction (B26 / B12)', ()
     expect(red.text).toBe(`${keyWord('tok', 'en')} = \`[REDACTED:generic]\``);
     expect(red.found).toEqual([{ kind: 'generic', line: 1 }]);
     expect(isNonSecretGenericValue('$GITHUB_TOKEN', '"')).toBe(true);
+
+    // Fallback/ternary/quoted expressions inside template literals MUST still be redacted.
+    const fallbackVal = ['hardcoded', 'Fallback', '99'].join('');
+    const envWithFallback = `${keyWord('tok', 'en')} = \`\${process.env.TOKEN ?? "${fallbackVal}"}\``;
+    expect(redactSecrets(envWithFallback).text).toBe(`${keyWord('tok', 'en')} = \`[REDACTED:generic]\``);
+
+    const ternaryLit = `${keyWord('tok', 'en')} = \`\${cond ? '${fallbackVal}' : 'altSecret88'}\``;
+    expect(redactSecrets(ternaryLit).text).toBe(`${keyWord('tok', 'en')} = \`[REDACTED:generic]\``);
+
+    const shellDefault = `${keyWord('sec', 'ret')} = "\${API_TOKEN:-${fallbackVal}}"`;
+    expect(redactSecrets(shellDefault).text).toBe(`${keyWord('sec', 'ret')} = "[REDACTED:generic]"`);
   });
 
   it('numbers distinct generic redactions consistently across patches and repository context', () => {
@@ -100,15 +111,19 @@ describe('synthetic fixture detection and placeholder redaction (B26 / B12)', ()
     const prodResult = redactPatches([{ path: 'src/config.ts', patch: synthPatch }], []);
     expect(prodResult.securityFindings.length).toBeGreaterThanOrEqual(5);
 
-    // Real-looking random key and exact known workspace secret in a test file STILL raise findings.
+    // Real-looking random keys (including substring noise like 9xK2mTeSt7 / abctestdef), valid PEM patches, and known workspace secrets STILL raise findings.
     const realRandGh = ['ghp', 'R8nK3vMp9Qx2Lw7Zt4Jc6Hb1'].join('_');
+    const mixedCaseNoiseGh = ['ghp', '9xK2mTeSt7pQ4vLw8nR3cJ6hB1'].join('_');
+    const midLowerNoiseGh = ['ghp', 'abctestdef9pQ4vLw8nR3cJ6h'].join('_');
+    const realPemBody = 'MIIBVgIBADANBgkqhkiG9w0BAQEFAASCAUAwggE8AgEAAkEAq7x9Z2rK8wLp5nM3';
+    const realPemDiff = `+const g = "${realRandGh}"\n+const w = "cred"\n+const m = "${mixedCaseNoiseGh}"\n+const l = "${midLowerNoiseGh}"\n+${pemStart}\n+${realPemBody}\n+${pemEnd}`;
     const wsCred = ['wsReal', 'Opaque', 'Cred4421'].join('');
-    const realInTest = `@@ -1,0 +1,2 @@\n+const g = "${realRandGh}"\n+const w = "${wsCred}"`;
+    const realInTest = `@@ -1,0 +1,7 @@\n${realPemDiff.replace('"cred"', `"${wsCred}"`)}`;
     const realResult = redactPatches(
       [{ path: 'src/auth.test.ts', patch: realInTest }],
       [new Secret(wsCred)],
     );
-    expect(realResult.securityFindings).toHaveLength(2);
+    expect(realResult.securityFindings).toHaveLength(5);
     expect(isSyntheticSecretFixture('known', wsCred)).toBe(false);
   });
 });
